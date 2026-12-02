@@ -1,3 +1,4 @@
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use crate::parser::{BinOp, Expr, Mode, Param, Program, SaisirCible, Statement, Type, UnOp};
@@ -14,6 +15,13 @@ struct Ctx {
     types: HashMap<String, Type>,
     /// Procédure (minuscules) → modes de ses paramètres.
     procs: HashMap<String, Vec<Mode>>,
+    /// Fonction (minuscules) → type rendu et modes de ses paramètres.
+    fonctions: HashMap<String, (Type, Vec<Mode>)>,
+    /// Compteur des variables temporaires `_rN` (appels extraits).
+    temporaires: Cell<usize>,
+    /// Paramètres `out` / `in_out` de la fonction en cours de génération,
+    /// rendus avec la valeur à chaque `renvoie`.
+    sorties_fonction: RefCell<Vec<String>>,
 }
 
 impl Ctx {
@@ -30,9 +38,6 @@ impl Ctx {
 pub fn generate_python(program: &Program) -> String {
     let ctx = collect_ctx(program);
     let mut output = String::new();
-    if uses_random(program) {
-        output.push_str("import random\n");
-    }
     // Les routines sont émises en premier : le code principal peut ainsi
     // appeler une `fonction` / `procedure` définie plus loin dans le source.
     for stmt in &program.statements {
@@ -51,14 +56,44 @@ pub fn generate_python(program: &Program) -> String {
             gen_statement(stmt, 0, &mut output, &ctx);
         }
     }
-    output
+    let mut prelude = String::new();
+    if uses_random(program) {
+        prelude.push_str("import random\n");
+    }
+    // Fonctions d'aide, ajoutées seulement si le code les utilise (les
+    // identifiants du langage ne peuvent pas commencer par `_`).
+    for (nom, code) in AIDES {
+        if output.contains(&format!("{nom}(")) {
+            prelude.push_str(code);
+        }
+    }
+    prelude + &output
 }
+
+/// Fonctions d'aide Python, pour reproduire la sémantique de l'interpréteur.
+const AIDES: &[(&str, &str)] = &[
+    (
+        "_div",
+        "def _div(a, b):\n    # `/` comme en maths : entier si la division de deux entiers tombe juste\n    if isinstance(a, int) and isinstance(b, int) and a % b == 0:\n        return a // b\n    return a / b\n",
+    ),
+    (
+        "_saisir_booleen",
+        "def _saisir_booleen():\n    texte = input().strip().lower()\n    if texte not in (\"vrai\", \"faux\"):\n        raise ValueError(f\"«{texte}» n'est ni `vrai` ni `faux`\")\n    return texte == \"vrai\"\n",
+    ),
+    (
+        "_saisir_caractere",
+        "def _saisir_caractere():\n    texte = input()\n    if len(texte) != 1:\n        raise ValueError(f\"«{texte}» n'est pas un seul caractère\")\n    return texte\n",
+    ),
+];
 
 /// Collecte les types des variables / paramètres et les signatures des procédures.
 fn collect_ctx(program: &Program) -> Ctx {
     let mut ctx = Ctx {
         types: HashMap::new(),
         procs: HashMap::new(),
+        fonctions: HashMap::new(),
+        temporaires: Cell::new(0),
+        sorties_fonction: RefCell::new(Vec::new()),
     };
     for stmt in &program.statements {
         collect_statement(stmt, &mut ctx);
@@ -75,15 +110,21 @@ fn collect_statement(stmt: &Statement, ctx: &mut Ctx) {
             ctx.types.insert(Ctx::key(name), ty.clone());
         }
         Statement::Fonction {
-            name, params, body, ..
+            name,
+            params,
+            body,
+            ret,
         } => {
             for p in params {
                 ctx.types.insert(Ctx::key(&p.name), p.ty.clone());
             }
+            ctx.fonctions.insert(
+                Ctx::key(name),
+                (ret.clone(), params.iter().map(|p| p.mode).collect()),
+            );
             for s in body {
                 collect_statement(s, ctx);
             }
-            let _ = name;
         }
         Statement::Procedure { name, params, body } => {
             for p in params {
@@ -246,10 +287,17 @@ fn gen_block(statements: &[Statement], level: usize, output: &mut String, ctx: &
 fn gen_statement(stmt: &Statement, level: usize, output: &mut String, ctx: &Ctx) {
     match stmt {
         Statement::Afficher(value) => {
+            let texte = preparer(value, ctx, level, output);
             indent(level, output);
-            output.push_str(&format!("print({})\n", python_expr(value)));
+            if est_booleen(value, ctx) {
+                // Affiché `vrai` / `faux`, comme l'interpréteur (pas `True`).
+                output.push_str(&format!("print(\"vrai\" if {texte} else \"faux\")\n"));
+            } else {
+                output.push_str(&format!("print({texte})\n"));
+            }
         }
         Statement::Declarer { name, ty, init } => {
+            let init_texte = init.as_ref().map(|v| preparer(v, ctx, level, output));
             indent(level, output);
             match ty {
                 Type::Tableau { size, element_type } => {
@@ -276,48 +324,48 @@ fn gen_statement(stmt: &Statement, level: usize, output: &mut String, ctx: &Ctx)
                     output.push_str(&format!("{name}: {} = None\n", python_type(inner)));
                 }
                 _ => {
-                    if let Some(value) = init {
+                    if let Some(texte) = &init_texte {
+                        output.push_str(&format!("{name}: {} = {texte}\n", python_type(ty)));
+                    } else {
+                        // Même valeur par défaut que l'interpréteur : une
+                        // simple annotation ne crée pas la variable en Python.
                         output.push_str(&format!(
                             "{name}: {} = {}\n",
                             python_type(ty),
-                            python_expr(value)
+                            tableau_default(ty)
                         ));
-                    } else {
-                        output.push_str(&format!("{name}: {}\n", python_type(ty)));
                     }
                 }
             }
         }
         Statement::Constante { name, ty, value } => {
+            let texte = preparer(value, ctx, level, output);
             indent(level, output);
-            output.push_str(&format!(
-                "{name}: {} = {}\n",
-                python_type(ty),
-                python_expr(value)
-            ));
+            output.push_str(&format!("{name}: {} = {texte}\n", python_type(ty)));
         }
         Statement::Affecter { name, value } => {
+            let texte = preparer(value, ctx, level, output);
             indent(level, output);
-            output.push_str(&format!("{name} = {}\n", python_expr(value)));
+            output.push_str(&format!("{name} = {texte}\n"));
         }
         Statement::AffecterIndex { base, index, value } => {
+            let indice = preparer(index, ctx, level, output);
+            let texte = preparer(value, ctx, level, output);
             indent(level, output);
-            output.push_str(&format!(
-                "{base}[{}] = {}\n",
-                python_expr(index),
-                python_expr(value)
-            ));
+            output.push_str(&format!("{base}[{indice}] = {texte}\n"));
         }
         Statement::Si {
             condition,
             then_branch,
             else_branch,
         } => {
+            let texte = preparer(condition, ctx, level, output);
             indent(level, output);
-            output.push_str(&format!("if {}:\n", python_expr(condition)));
+            output.push_str(&format!("if {texte}:\n"));
             gen_block(then_branch, level + 1, output, ctx);
             if let Some(else_branch) = else_branch {
-                // `sinon_si` désucré : un seul `Si` imbriqué → `elif`.
+                // `sinon_si` désucré : un seul `Si` imbriqué → `elif` (sauf si
+                // sa condition demande une extraction, qui doit précéder son test).
                 if let [
                     Statement::Si {
                         condition: elif_cond,
@@ -325,6 +373,7 @@ fn gen_statement(stmt: &Statement, level: usize, output: &mut String, ctx: &Ctx)
                         else_branch: elif_else,
                     },
                 ] = else_branch.as_slice()
+                    && !a_extraire(elif_cond, ctx)
                 {
                     gen_elif(elif_cond, elif_then, elif_else, level, output, ctx);
                 } else {
@@ -339,7 +388,7 @@ fn gen_statement(stmt: &Statement, level: usize, output: &mut String, ctx: &Ctx)
             cases,
             default,
         } => {
-            let scrutinee = python_expr(expr);
+            let scrutinee = preparer(expr, ctx, level, output);
             for (i, (value, body)) in cases.iter().enumerate() {
                 indent(level, output);
                 if i == 0 {
@@ -369,25 +418,41 @@ fn gen_statement(stmt: &Statement, level: usize, output: &mut String, ctx: &Ctx)
             gen_block(body, level + 1, output, ctx);
         }
         Statement::Repeter { body, condition } => {
-            // `repeter … jusqua (cond)` : exécute au moins une fois.
-            indent(level, output);
-            output.push_str("while True:\n");
-            gen_block(body, level + 1, output, ctx);
-            indent(level + 1, output);
-            output.push_str(&format!("if {}:\n", python_expr(condition)));
-            indent(level + 2, output);
-            output.push_str("break\n");
+            // `repeter … jusqua (cond)` : exécute au moins une fois, et la
+            // condition est testée même après un `continue` (comme
+            // l'interpréteur) : drapeau du premier tour plutôt que
+            // `while True: … if cond: break`, que `continue` court-circuite.
+            if a_extraire(condition, ctx) {
+                // Condition avec extraction : elle doit être recalculée dans
+                // la boucle (limite : un `continue` saute alors le test).
+                indent(level, output);
+                output.push_str("while True:\n");
+                gen_block(body, level + 1, output, ctx);
+                let texte = preparer(condition, ctx, level + 1, output);
+                indent(level + 1, output);
+                output.push_str(&format!("if {texte}:\n"));
+                indent(level + 2, output);
+                output.push_str("break\n");
+            } else {
+                let drapeau = temporaire(ctx, "_premier");
+                indent(level, output);
+                output.push_str(&format!("{drapeau} = True\n"));
+                indent(level, output);
+                output.push_str(&format!(
+                    "while {drapeau} or not ({}):\n",
+                    python_expr(condition)
+                ));
+                indent(level + 1, output);
+                output.push_str(&format!("{drapeau} = False\n"));
+                gen_block(body, level + 1, output, ctx);
+            }
         }
         Statement::Jusqua { condition, body } => {
             // `jusqua (cond) faire …` : boucle tant que la condition est fausse.
-            indent(level, output);
-            output.push_str(&format!("while not ({}):\n", python_expr(condition)));
-            gen_block(body, level + 1, output, ctx);
+            gen_boucle_pre_testee(condition, true, body, level, output, ctx);
         }
         Statement::TantQue { condition, body } => {
-            indent(level, output);
-            output.push_str(&format!("while {}:\n", python_expr(condition)));
-            gen_block(body, level + 1, output, ctx);
+            gen_boucle_pre_testee(condition, false, body, level, output, ctx);
         }
         Statement::Pour {
             var,
@@ -396,9 +461,9 @@ fn gen_statement(stmt: &Statement, level: usize, output: &mut String, ctx: &Ctx)
             descending,
             body,
         } => {
+            let start = preparer(start, ctx, level, output);
+            let end = preparer(end, ctx, level, output);
             indent(level, output);
-            let start = python_expr(start);
-            let end = python_expr(end);
             if *descending {
                 // Bornes incluses : `range(debut, fin - 1, -1)`.
                 output.push_str(&format!("for {var} in range({start}, ({end}) - 1, -1):\n"));
@@ -423,13 +488,31 @@ fn gen_statement(stmt: &Statement, level: usize, output: &mut String, ctx: &Ctx)
             body,
         } => {
             indent(level, output);
-            output.push_str(&format!(
-                "def {}({}) -> {}:\n",
-                name,
-                python_params(params),
-                python_type(ret)
-            ));
+            let sorties: Vec<String> = params
+                .iter()
+                .filter(|p| !matches!(p.mode, Mode::In))
+                .map(|p| p.name.clone())
+                .collect();
+            if sorties.is_empty() {
+                output.push_str(&format!(
+                    "def {}({}) -> {}:\n",
+                    name,
+                    python_params(params),
+                    python_type(ret)
+                ));
+            } else {
+                // Paramètres `out` / `in_out` : comme pour une procédure, ils
+                // sont rendus avec la valeur (`return valeur, sorties…`).
+                let recus: Vec<Param> = params
+                    .iter()
+                    .filter(|p| matches!(p.mode, Mode::In | Mode::InOut))
+                    .cloned()
+                    .collect();
+                output.push_str(&format!("def {}({}):\n", name, python_params(&recus)));
+            }
+            let avant = ctx.sorties_fonction.replace(sorties);
             gen_block(body, level + 1, output, ctx);
+            ctx.sorties_fonction.replace(avant);
         }
         Statement::Procedure { name, params, body } => {
             indent(level, output);
@@ -456,8 +539,14 @@ fn gen_statement(stmt: &Statement, level: usize, output: &mut String, ctx: &Ctx)
             }
         }
         Statement::Renvoie(value) => {
+            let texte = preparer(value, ctx, level, output);
             indent(level, output);
-            output.push_str(&format!("return {}\n", python_expr(value)));
+            let sorties = ctx.sorties_fonction.borrow();
+            if sorties.is_empty() {
+                output.push_str(&format!("return {texte}\n"));
+            } else {
+                output.push_str(&format!("return {texte}, {}\n", sorties.join(", ")));
+            }
         }
         Statement::Saisir(cibles) => {
             for cible in cibles {
@@ -476,13 +565,16 @@ fn gen_statement(stmt: &Statement, level: usize, output: &mut String, ctx: &Ctx)
                 }
             }
         }
+        Statement::Appel { name, args } => {
+            let mut lignes = Vec::new();
+            let args: Vec<Expr> = args.iter().map(|a| extraire(a, ctx, &mut lignes)).collect();
+            emettre(&lignes, level, output);
+            indent(level, output);
+            output.push_str(&format!("{}\n", python_call_statement(name, &args, ctx)));
+        }
         Statement::LigneSuivante => {
             indent(level, output);
             output.push_str("print()\n");
-        }
-        Statement::Appel { name, args } => {
-            indent(level, output);
-            output.push_str(&format!("{}\n", python_call_statement(name, args, ctx)));
         }
         Statement::Algorithme { body, .. } => {
             // Le moule `algorithme` n'a pas d'équivalent Python : on émet
@@ -490,6 +582,180 @@ fn gen_statement(stmt: &Statement, level: usize, output: &mut String, ctx: &Ctx)
             gen_block(body, level, output, ctx);
         }
     }
+}
+/// Boucle pré-testée (`tant_que` ou `jusqua` si `jusqua`). Si la condition
+/// demande une extraction, elle est recalculée à chaque tour dans la boucle.
+fn gen_boucle_pre_testee(
+    condition: &Expr,
+    jusqua: bool,
+    body: &[Statement],
+    level: usize,
+    output: &mut String,
+    ctx: &Ctx,
+) {
+    indent(level, output);
+    if !a_extraire(condition, ctx) {
+        let texte = python_expr(condition);
+        if jusqua {
+            output.push_str(&format!("while not ({texte}):\n"));
+        } else {
+            output.push_str(&format!("while {texte}:\n"));
+        }
+    } else {
+        output.push_str("while True:\n");
+        let texte = preparer(condition, ctx, level + 1, output);
+        indent(level + 1, output);
+        if jusqua {
+            output.push_str(&format!("if {texte}:\n"));
+        } else {
+            output.push_str(&format!("if not ({texte}):\n"));
+        }
+        indent(level + 2, output);
+        output.push_str("break\n");
+    }
+    gen_block(body, level + 1, output, ctx);
+}
+
+/// Nouveau nom de variable temporaire (`_r1`, `_premier2`…).
+fn temporaire(ctx: &Ctx, prefixe: &str) -> String {
+    let n = ctx.temporaires.get() + 1;
+    ctx.temporaires.set(n);
+    format!("{prefixe}{n}")
+}
+
+/// Type sans l'enveloppe `constante`.
+fn sans_constante(ty: &Type) -> &Type {
+    match ty {
+        Type::Constante(inner) => sans_constante(inner),
+        ty => ty,
+    }
+}
+
+/// Vrai si `expr` est à coup sûr un booléen (affiché `vrai` / `faux`).
+fn est_booleen(expr: &Expr, ctx: &Ctx) -> bool {
+    let booleen = |ty: Option<&Type>| matches!(ty.map(sans_constante), Some(Type::Booleen));
+    match expr {
+        Expr::Booleen(_) => true,
+        Expr::BinOp { op, .. } => !matches!(
+            op,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+        ),
+        Expr::UnOp { op, .. } => *op == UnOp::Not,
+        Expr::Ident(name) => booleen(ctx.types.get(&Ctx::key(name))),
+        Expr::Index { base, .. } => match base.as_ref() {
+            Expr::Ident(name) => match ctx.types.get(&Ctx::key(name)).map(sans_constante) {
+                Some(Type::Tableau { element_type, .. }) => booleen(Some(element_type)),
+                _ => false,
+            },
+            _ => false,
+        },
+        Expr::Appel { name, .. } => ctx
+            .fonctions
+            .get(&Ctx::key(name))
+            .is_some_and(|(ret, _)| booleen(Some(ret))),
+        _ => false,
+    }
+}
+
+/// Modes des paramètres d'une fonction qui a des paramètres `out` / `in_out`.
+fn modes_avec_sorties<'a>(name: &str, ctx: &'a Ctx) -> Option<&'a Vec<Mode>> {
+    ctx.fonctions
+        .get(&Ctx::key(name))
+        .map(|(_, modes)| modes)
+        .filter(|modes| modes.iter().any(|m| *m != Mode::In))
+}
+
+/// Vrai si `expr` appelle une fonction à paramètres `out` / `in_out`.
+fn a_extraire(expr: &Expr, ctx: &Ctx) -> bool {
+    match expr {
+        Expr::Appel { name, args } => {
+            modes_avec_sorties(name, ctx).is_some() || args.iter().any(|a| a_extraire(a, ctx))
+        }
+        Expr::Index { base, index } => a_extraire(base, ctx) || a_extraire(index, ctx),
+        Expr::UnOp { expr, .. } => a_extraire(expr, ctx),
+        Expr::BinOp { left, right, .. } => a_extraire(left, ctx) || a_extraire(right, ctx),
+        _ => false,
+    }
+}
+
+/// Remplace chaque appel d'une fonction à paramètres `out` / `in_out` par
+/// une variable temporaire, calculée avant l'instruction : Python ne passe
+/// pas les scalaires par référence, la fonction rend `(valeur, sorties…)`.
+/// `b <- f(1, a);` → `_r1, a = f(1)` puis `b = _r1`.
+///
+/// Limite : l'appel extrait est toujours évalué, même à droite d'un
+/// `et_alors` / `ou_sinon` qui ne l'aurait pas évalué.
+fn extraire(expr: &Expr, ctx: &Ctx, lignes: &mut Vec<String>) -> Expr {
+    match expr {
+        Expr::Appel { name, args } => {
+            let args: Vec<Expr> = args.iter().map(|a| extraire(a, ctx, lignes)).collect();
+            if let Some(modes) = modes_avec_sorties(name, ctx).filter(|m| m.len() == args.len()) {
+                let mut passes = Vec::new();
+                let mut cibles = Vec::new();
+                for (mode, arg) in modes.iter().zip(&args) {
+                    if *mode != Mode::Out {
+                        passes.push(python_expr(arg));
+                    }
+                    if *mode != Mode::In {
+                        // Comme l'interpréteur, une sortie doit être une variable ;
+                        // sinon, on garde seulement la valeur.
+                        cibles.push(match arg {
+                            Expr::Ident(var) => Some(var.clone()),
+                            _ => None,
+                        });
+                    }
+                }
+                let temp = temporaire(ctx, "_r");
+                let appel = format!("{name}({})", passes.join(", "));
+                if cibles.iter().all(Option::is_some) {
+                    let cibles: Vec<String> = cibles.into_iter().flatten().collect();
+                    lignes.push(format!("{temp}, {} = {appel}", cibles.join(", ")));
+                } else {
+                    lignes.push(format!("{temp} = {appel}[0]"));
+                }
+                return Expr::Ident(temp);
+            }
+            Expr::Appel {
+                name: name.clone(),
+                args,
+            }
+        }
+        Expr::Index { base, index } => Expr::Index {
+            base: Box::new(extraire(base, ctx, lignes)),
+            index: Box::new(extraire(index, ctx, lignes)),
+        },
+        Expr::UnOp { op, expr } => Expr::UnOp {
+            op: *op,
+            expr: Box::new(extraire(expr, ctx, lignes)),
+        },
+        Expr::BinOp { op, left, right } => Expr::BinOp {
+            op: *op,
+            left: Box::new(extraire(left, ctx, lignes)),
+            right: Box::new(extraire(right, ctx, lignes)),
+        },
+        other => other.clone(),
+    }
+}
+
+/// Écrit les lignes d'extraction au niveau `level`.
+fn emettre(lignes: &[String], level: usize, output: &mut String) {
+    for ligne in lignes {
+        indent(level, output);
+        output.push_str(ligne);
+        output.push('\n');
+    }
+}
+
+/// Texte Python de `expr`, après avoir écrit ses éventuelles extractions
+/// d'appels (voir [`extraire`]) au niveau `level`.
+fn preparer(expr: &Expr, ctx: &Ctx, level: usize, output: &mut String) -> String {
+    if !a_extraire(expr, ctx) {
+        return python_expr(expr);
+    }
+    let mut lignes = Vec::new();
+    let expr = extraire(expr, ctx, &mut lignes);
+    emettre(&lignes, level, output);
+    python_expr(&expr)
 }
 
 /// Paramètres formels `nom: type` séparés par des virgules.
@@ -521,6 +787,9 @@ fn python_input_type(ty: Option<&Type>) -> String {
     match ty {
         Some(Type::Entier | Type::EntierNaturel) => "int(input())".to_string(),
         Some(Type::Reel) => "float(input())".to_string(),
+        Some(Type::Booleen) => "_saisir_booleen()".to_string(),
+        Some(Type::Caractere) => "_saisir_caractere()".to_string(),
+        Some(Type::Constante(inner)) => python_input_type(Some(inner)),
         _ => "input()".to_string(),
     }
 }
@@ -532,6 +801,21 @@ fn python_input_type(ty: Option<&Type>) -> String {
 /// Sans signature connue (ou arguments incompatibles), appel simple.
 fn python_call_statement(name: &str, args: &[Expr], ctx: &Ctx) -> String {
     let rendered: Vec<String> = args.iter().map(python_expr).collect();
+    // Procédures intégrées du cours sur un tableau (nouvelles cases à la
+    // valeur par défaut du type, comme l'interpréteur).
+    if let [Expr::Ident(tableau), _] = args {
+        let defaut = match ctx.types.get(&Ctx::key(tableau)).map(sans_constante) {
+            Some(Type::Tableau { element_type, .. }) => tableau_default(element_type),
+            _ => "None",
+        };
+        if name.eq_ignore_ascii_case("redimensionner") {
+            let n = &rendered[1];
+            return format!("{tableau}[:] = ({tableau} + [{defaut}] * {n})[:{n}]");
+        }
+        if name.eq_ignore_ascii_case("allonger") {
+            return format!("{tableau}.extend([{defaut}] * {})", rendered[1]);
+        }
+    }
     match ctx.procs.get(&Ctx::key(name)) {
         Some(modes) if modes.len() == args.len() => {
             let mut passed = Vec::new();
@@ -592,6 +876,7 @@ fn gen_elif(
                 else_branch: elif_else,
             },
         ] = else_branch.as_slice()
+            && !a_extraire(elif_cond, ctx)
         {
             gen_elif(elif_cond, elif_then, elif_else, level, output, ctx);
         } else {
@@ -614,12 +899,15 @@ fn python_type(ty: &Type) -> String {
     }
 }
 
-/// Valeur par défaut d'un élément de tableau selon son type.
+/// Valeur par défaut d'une variable ou d'un élément de tableau, la même
+/// que dans l'interpréteur (`0`, `0.0`, `faux`, `' '`, `""`).
 fn tableau_default(ty: &Type) -> &'static str {
     match ty {
         Type::Reel => "0.0",
         Type::Booleen => "False",
-        Type::Caractere | Type::Chaine => "\"\"",
+        Type::Caractere => "\" \"",
+        Type::Chaine => "\"\"",
+        Type::Constante(inner) => tableau_default(inner),
         _ => "0",
     }
 }
@@ -656,7 +944,8 @@ fn python_expr_min(expr: &Expr, min_prec: u8) -> String {
             if name.eq_ignore_ascii_case("taille") {
                 let args = args.iter().map(python_expr).collect::<Vec<_>>().join(", ");
                 format!("len({args})")
-            // `modulo(a, b)` (reste de la division) → `(a % b)`.
+            // `modulo(a, b)` (reste de la division) → `(a % b)` : même reste
+            // « comme en maths » que l'interpréteur (signe du diviseur).
             } else if name.eq_ignore_ascii_case("modulo") && args.len() == 2 {
                 format!("({} % {})", python_expr(&args[0]), python_expr(&args[1]))
             // `rand(min, max)` (entier au hasard, inclus) → `random.randint`.
@@ -668,6 +957,13 @@ fn python_expr_min(expr: &Expr, min_prec: u8) -> String {
                 format!("{name}({args})")
             }
         }
+        // `/` : même sémantique que l'interpréteur (entier si la division de
+        // deux entiers tombe juste, réel sinon), via l'aide `_div`.
+        Expr::BinOp {
+            op: BinOp::Div,
+            left,
+            right,
+        } => format!("_div({}, {})", python_expr(left), python_expr(right)),
         Expr::BinOp { op, left, right } => {
             let prec = python_prec(op);
             let text = format!(
@@ -692,7 +988,7 @@ fn python_prec(op: &BinOp) -> u8 {
         BinOp::And => 2,
         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => 3,
         BinOp::Add | BinOp::Sub => 4,
-        BinOp::Mul | BinOp::Div => 5,
+        BinOp::Mul | BinOp::Div | BinOp::Mod => 5,
     }
 }
 
@@ -711,6 +1007,7 @@ fn python_binop(op: &BinOp) -> &'static str {
         BinOp::Sub => "-",
         BinOp::Mul => "*",
         BinOp::Div => "/",
+        BinOp::Mod => "%",
         BinOp::Eq => "==",
         BinOp::Ne => "!=",
         BinOp::Lt => "<",
@@ -775,22 +1072,24 @@ mod tests {
 
     #[test]
     fn declarer_genere_annotation() {
-        assert_eq!(python("declarer x : entier;"), "x: int\n");
+        assert_eq!(python("declarer x : entier;"), "x: int = 0\n");
     }
 
     #[test]
     fn declarer_genere_les_annotations_python() {
-        for (source_type, python_type) in [
-            ("entier", "int"),
-            ("entier_naturel", "int"),
-            ("reel", "float"),
-            ("booleen", "bool"),
-            ("caractere", "str"),
-            ("string", "str"),
+        // Avec la valeur par défaut de l'interpréteur : une simple annotation
+        // ne crée pas la variable en Python.
+        for (source_type, python_type, defaut) in [
+            ("entier", "int", "0"),
+            ("entier_naturel", "int", "0"),
+            ("reel", "float", "0.0"),
+            ("booleen", "bool", "False"),
+            ("caractere", "str", "\" \""),
+            ("string", "str", "\"\""),
         ] {
             assert_eq!(
                 python(&format!("declarer x : {source_type};")),
-                format!("x: {python_type}\n")
+                format!("x: {python_type} = {defaut}\n")
             );
         }
     }
@@ -852,7 +1151,7 @@ mod tests {
     #[test]
     fn arithmetique() {
         assert_eq!(python("x <- a + b * 2;"), "x = a + b * 2\n");
-        assert_eq!(python("x <- (a + b) / 2;"), "x = (a + b) / 2\n");
+        assert!(python("x <- (a + b) / 2;").ends_with("x = _div(a + b, 2)\n"));
         assert_eq!(python("x <- a - -b;"), "x = a - -b\n");
     }
 
@@ -947,7 +1246,7 @@ mod tests {
     fn repeter_jusqua() {
         assert_eq!(
             python("repeter afficher(1); jusqua (x vaut 5);"),
-            "while True:\n    print(1)\n    if x == 5:\n        break\n"
+            "_premier1 = True\nwhile _premier1 or not (x == 5):\n    _premier1 = False\n    print(1)\n"
         );
     }
 
@@ -1002,7 +1301,7 @@ mod tests {
         let source = "declarer x : entier;\nx <- 42;\nafficher(\"valeur :\");\nafficher(x);\n";
         assert_eq!(
             python(source),
-            "x: int\nx = 42\nprint(\"valeur :\")\nprint(x)\n"
+            "x: int = 0\nx = 42\nprint(\"valeur :\")\nprint(x)\n"
         );
     }
 
@@ -1011,7 +1310,7 @@ mod tests {
         let source = "declarer i : entier;\npour (i variant_de 1 a 3) faire afficher(i); ffaire\n";
         assert_eq!(
             python(source),
-            "i: int\nfor i in range(1, (3) + 1):\n    print(i)\n"
+            "i: int = 0\nfor i in range(1, (3) + 1):\n    print(i)\n"
         );
     }
 
@@ -1060,7 +1359,7 @@ mod tests {
         let source = "procedure lire_note(n : out entier) debut n <- 10; fin\ndeclarer note : entier;\nlire_note (note);\n";
         assert_eq!(
             python(source),
-            "def lire_note():\n    n = 10\n    return n\nnote: int\nnote = lire_note()\n"
+            "def lire_note():\n    n = 10\n    return n\nnote: int = 0\nnote = lire_note()\n"
         );
     }
 
@@ -1068,15 +1367,15 @@ mod tests {
     fn saisir_typed() {
         assert_eq!(
             python("declarer n : entier;\nsaisir (n);\n"),
-            "n: int\nn = int(input())\n"
+            "n: int = 0\nn = int(input())\n"
         );
         assert_eq!(
             python("declarer r : reel;\nsaisir (r);\n"),
-            "r: float\nr = float(input())\n"
+            "r: float = 0.0\nr = float(input())\n"
         );
         assert_eq!(
             python("declarer s : string;\nsaisir (s);\n"),
-            "s: str\ns = input()\n"
+            "s: str = \"\"\ns = input()\n"
         );
     }
 
@@ -1098,7 +1397,7 @@ mod tests {
         assert_eq!(python("x <- modulo (17, 5);"), "x = (17 % 5)\n");
         assert_eq!(
             python("declarer d : entier;\nd <- rand (1, 6);\n"),
-            "import random\nd: int\nd = random.randint(1, 6)\n"
+            "import random\nd: int = 0\nd = random.randint(1, 6)\n"
         );
     }
 
@@ -1116,5 +1415,46 @@ mod tests {
     fn saisir_case_de_tableau_en_python() {
         let code = python("declarer notes : tableau_de [2] entier;\nsaisir (notes[1]);");
         assert!(code.contains("notes[1] = int(input())"), "{code}");
+    }
+
+    #[test]
+    fn booleens_affiches_vrai_faux() {
+        let code =
+            python("declarer b : booleen <- vrai;\nafficher(b);\nafficher(1 < 2);\nafficher(3);");
+        assert!(
+            code.contains("print(\"vrai\" if b else \"faux\")"),
+            "{code}"
+        );
+        assert!(
+            code.contains("print(\"vrai\" if 1 < 2 else \"faux\")"),
+            "{code}"
+        );
+        assert!(code.ends_with("print(3)\n"), "{code}");
+    }
+
+    #[test]
+    fn fonction_out_extraite_avant_l_instruction() {
+        let code = python(
+            "fonction f(x : in entier, r : out entier) renvoie entier\ndebut\nr <- 5;\nrenvoie x;\nfin\ndeclarer a : entier;\ndeclarer b : entier <- f(1, a);",
+        );
+        assert!(code.contains("def f(x: int):"), "{code}");
+        assert!(code.contains("    return x, r\n"), "{code}");
+        assert!(code.contains("_r1, a = f(1)\nb: int = _r1\n"), "{code}");
+    }
+
+    #[test]
+    fn aides_seulement_si_utilisees() {
+        assert!(!python("afficher(1 + 2);").contains("def _div"));
+        assert!(python("afficher(1 / 2);").starts_with("def _div(a, b):"));
+        assert!(python("declarer b : booleen;\nsaisir(b);").contains("def _saisir_booleen():"));
+        assert!(python("declarer c : caractere;\nsaisir(c);").contains("c = _saisir_caractere()"));
+    }
+
+    #[test]
+    fn redimensionner_allonger_en_python() {
+        let code =
+            python("declarer t : tableau_de [2] entier;\nredimensionner(t, 4);\nallonger(t, 1);");
+        assert!(code.contains("t[:] = (t + [0] * 4)[:4]"), "{code}");
+        assert!(code.contains("t.extend([0] * 1)"), "{code}");
     }
 }

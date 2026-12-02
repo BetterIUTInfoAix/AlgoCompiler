@@ -16,7 +16,13 @@ use crate::parser::{Signature, SiteAppel, parse_all};
 
 /// Fonctions intégrées et leur nombre d'arguments (comme l'interpréteur,
 /// elles passent avant les routines de même nom).
-const INTEGREES: &[(&str, usize)] = &[("taille", 1), ("modulo", 2), ("rand", 2)];
+const INTEGREES: &[(&str, usize)] = &[
+    ("taille", 1),
+    ("modulo", 2),
+    ("rand", 2),
+    ("redimensionner", 2),
+    ("allonger", 2),
+];
 
 /// Analyse `source` et renvoie toutes ses erreurs, triées par position.
 /// Une liste vide signifie que le programme est valide.
@@ -176,6 +182,19 @@ mod tests {
                 .map(CompileError::code)
                 .collect::<Vec<_>>(),
             vec!["E101"]
+        );
+    }
+
+    #[test]
+    fn operateur_pourcent_et_integrees_du_cours() {
+        // `%` est un opérateur du cours : plus d'E001.
+        assert!(analyser("declarer r : entier <- 17 % 5;").is_empty());
+        let source = "declarer t : tableau_de [2] entier;\nredimensionner(t, 4);\nallonger(t);";
+        let erreurs = analyser(source);
+        assert_eq!(erreurs.len(), 1, "{erreurs:?}");
+        assert_eq!(
+            erreurs[0].kind.message(),
+            "la fonction intégrée `allonger` attend 2 arguments (1 fourni)"
         );
     }
 }

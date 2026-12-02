@@ -90,7 +90,8 @@ pub enum BinOp {
     Add, // +
     Sub, // -
     Mul, // *
-    Div, // /
+    Div, // / (entier si la division tombe juste, réel sinon)
+    Mod, // % (reste, comme `modulo`)
     // Comparaison
     Eq, // vaut
     Ne, // ne_vaut_pas

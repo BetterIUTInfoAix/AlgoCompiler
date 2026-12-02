@@ -147,6 +147,10 @@ impl<'a> Lexer<'a> {
                     self.push_simple(Token::Slash);
                     Ok(())
                 }
+                '%' => {
+                    self.push_simple(Token::Percent);
+                    Ok(())
+                }
                 '<' => self.scan_lt_or_assign(),
                 '>' => self.scan_gt_or_ge(),
                 '"' => self.scan_string(),

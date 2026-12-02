@@ -94,6 +94,7 @@ pub enum Token {
     Plus,      // +
     Star,      // *
     Slash,     // /
+    Percent,   // % (reste, comme `modulo`)
     Semicolon, // ;
     Eof,       // fin du fichier
 }
@@ -170,6 +171,7 @@ impl Token {
             Token::Plus => "`+`".to_string(),
             Token::Star => "`*`".to_string(),
             Token::Slash => "`/`".to_string(),
+            Token::Percent => "`%`".to_string(),
             Token::Semicolon => "`;`".to_string(),
             Token::Eof => "la fin du fichier".to_string(),
         }

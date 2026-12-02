@@ -36,7 +36,12 @@ cargo run -- exemples/hello.algo   # affiche le Python généré
   (`pour`, `tant_que`, `jusqua`, `repeter`, `boucle` + `sortie`/`continue`) ;
 - sous-programmes (`fonction`/`procedure` avec `in`/`out`/`in_out`,
   `renvoie`, `algorithme debut fin`), `saisir`, intégrées
-  (`taille`, `modulo`, `rand`) ;
+  (`taille`, `modulo`, `rand`, `redimensionner`, `allonger`) ;
+- arithmétique « comme en maths » : `4 / 2` vaut l'entier 2, `7 / 2` le réel
+  3.5 ; `%` et `modulo` donnent le reste mathématique ; types vérifiés à chaque
+  rangement (un réel ne va pas dans un `entier`, un `entier_naturel` reste ≥ 0) ;
+- le Python généré affiche la même chose que l'interpréteur (test
+  `tests/equivalence.rs`) ;
 - erreurs localisées en français (ligne, colonne, extrait, aide), codes
   stables `E001`–`E401`, **toutes signalées d'un coup** : erreurs lexicales,
   une erreur de syntaxe par routine, appels au mauvais nombre d'arguments
