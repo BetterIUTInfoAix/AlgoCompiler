@@ -59,6 +59,23 @@ pub enum ErrorKind {
     UnexpectedEof { expected: String },
     /// Échec d'entrée/sortie (lecture du fichier source).
     Io(String),
+    /// Appel avec un nombre d'arguments différent de la déclaration.
+    /// Ex : `f()` pour `fonction f(x : in entier) renvoie entier`.
+    /// (Détails en `Box` pour garder [`CompileError`] petit.)
+    NombreArguments(Box<NombreArguments>),
+}
+
+/// Détails d'une erreur [`ErrorKind::NombreArguments`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NombreArguments {
+    /// « la fonction », « la procédure » ou « la fonction intégrée ».
+    pub genre: String,
+    pub routine: String,
+    pub attendus: usize,
+    pub fournis: usize,
+    /// Paramètres attendus, tels qu'écrits dans l'en-tête
+    /// (`x : in entier, t : in tableau_de entier`), vide si inconnus.
+    pub parametres: String,
 }
 
 impl ErrorKind {
@@ -73,6 +90,7 @@ impl ErrorKind {
             ErrorKind::UnexpectedToken { .. } => "E101",
             ErrorKind::UnexpectedEof { .. } => "E102",
             ErrorKind::Io(_) => "E201",
+            ErrorKind::NombreArguments(_) => "E401",
         }
     }
 
@@ -86,6 +104,7 @@ impl ErrorKind {
             | ErrorKind::NumberTooLarge(_) => "lexique",
             ErrorKind::UnexpectedToken { .. } | ErrorKind::UnexpectedEof { .. } => "syntaxe",
             ErrorKind::Io(_) => "entrée/sortie",
+            ErrorKind::NombreArguments(_) => "sémantique",
         }
     }
 
@@ -110,6 +129,33 @@ impl ErrorKind {
                 format!("fin de fichier inattendue, attendu {expected}")
             }
             ErrorKind::Io(msg) => msg.to_string(),
+            ErrorKind::NombreArguments(detail) => {
+                let NombreArguments {
+                    genre,
+                    routine,
+                    attendus,
+                    fournis,
+                    parametres,
+                } = detail.as_ref();
+                let pluriel = |n: usize| if n > 1 { "s" } else { "" };
+                let recus = if *fournis == 0 {
+                    String::new()
+                } else {
+                    format!(" ({fournis} fourni{})", pluriel(*fournis))
+                };
+                if *attendus == 0 {
+                    return format!("{genre} `{routine}` n'attend aucun argument{recus}");
+                }
+                let liste = if parametres.is_empty() {
+                    String::new()
+                } else {
+                    format!(" : `{parametres}`")
+                };
+                format!(
+                    "{genre} `{routine}` attend {attendus} argument{}{recus}{liste}",
+                    pluriel(*attendus)
+                )
+            }
         }
     }
 }

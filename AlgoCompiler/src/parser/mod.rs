@@ -21,11 +21,60 @@ struct Parser<'a> {
     /// Token `Eof` synthétique si on dépasse la fin de la liste
     /// (ne devrait pas arriver avec le lexer, mais évite un accès hors bornes).
     eof: SpannedToken,
+    /// Appels rencontrés, pour la vérification du nombre d'arguments.
+    appels: Vec<SiteAppel>,
+    /// En-têtes de routines lus (même si leur corps contient une erreur).
+    signatures: Vec<Signature>,
+}
+
+/// Appel `nom(args)` relevé pendant l'analyse : nom, nombre d'arguments et
+/// position du nom (pour un diagnostic localisé).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SiteAppel {
+    pub nom: String,
+    pub nb_arguments: usize,
+    pub span: Span,
+}
+
+/// En-tête d'une fonction ou procédure déclarée.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Signature {
+    pub nom: String,
+    pub fonction: bool,
+    pub params: Vec<Param>,
+}
+
+/// Résultat d'une analyse complète, avec reprise sur erreur
+/// (voir [`parse_all`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Analyse {
+    /// Instructions analysées sans erreur.
+    pub programme: Program,
+    /// Erreurs de syntaxe : au plus une par routine (et une pour le
+    /// programme principal hors routines).
+    pub erreurs: Vec<CompileError>,
+    /// Appels des parties analysées sans erreur.
+    pub appels: Vec<SiteAppel>,
+    /// En-têtes de toutes les routines dont l'en-tête est valide.
+    pub signatures: Vec<Signature>,
 }
 
 /// Analyse une suite de tokens localisés en [`Program`].
 pub fn parse(tokens: &[SpannedToken]) -> CompileResult<Program> {
     Parser::new(tokens).parse_program()
+}
+
+/// Analyse avec reprise sur erreur, pour signaler plusieurs erreurs d'un
+/// coup (éditeur, CLI).
+///
+/// La reprise se fait routine par routine : `debut` / `fin` délimitent
+/// sûrement une `fonction`, `procedure` ou `algorithme` (`fin` ne ferme
+/// qu'une routine). Après une erreur dans une routine, on saute à son `fin`
+/// et on continue avec la suivante. Cela évite les erreurs en cascade
+/// (`fsi inattendu` après une condition mal écrite…), au prix d'une seule
+/// erreur par routine.
+pub fn parse_all(tokens: &[SpannedToken]) -> Analyse {
+    Parser::new(tokens).parse_program_all()
 }
 
 /// Vrai si le token peut commencer une instruction.
@@ -63,6 +112,8 @@ impl<'a> Parser<'a> {
             tokens,
             pos: 0,
             eof: SpannedToken::new(Token::Eof, Span::new(1, 1, 1)),
+            appels: Vec::new(),
+            signatures: Vec::new(),
         }
     }
 
@@ -166,6 +217,70 @@ impl<'a> Parser<'a> {
             statements.push(self.parse_statement()?);
         }
         Ok(Program { statements })
+    }
+
+    /// Comme [`parse_program`], mais continue après une erreur (voir
+    /// [`parse_all`]).
+    fn parse_program_all(mut self) -> Analyse {
+        let mut statements = Vec::new();
+        let mut erreurs = Vec::new();
+        while self.current().token != Token::Eof {
+            let debut = self.pos;
+            let nb_appels = self.appels.len();
+            match self.parse_statement() {
+                Ok(statement) => statements.push(statement),
+                Err(err) => {
+                    erreurs.push(err);
+                    // Les appels de la partie en erreur ne sont pas vérifiés :
+                    // leur analyse est incomplète.
+                    self.appels.truncate(nb_appels);
+                    self.sauter_apres_erreur(debut);
+                }
+            }
+        }
+        Analyse {
+            programme: Program { statements },
+            erreurs,
+            appels: self.appels,
+            signatures: self.signatures,
+        }
+    }
+
+    /// Après une erreur dans l'instruction commencée à `debut`, place le
+    /// curseur au début de la prochaine partie analysable :
+    /// - routine (`fonction`, `procedure`, `algorithme`) : juste après son
+    ///   `fin` (en comptant les `debut` / `fin` des routines imbriquées), ou
+    ///   sur la routine suivante si l'en-tête n'a jamais atteint `debut` ;
+    /// - instruction du programme principal : sur la prochaine routine.
+    fn sauter_apres_erreur(&mut self, debut: usize) {
+        self.pos = debut;
+        let est_routine =
+            |t: &Token| matches!(t, Token::Fonction | Token::Procedure | Token::Algorithme);
+        if est_routine(&self.current().token) {
+            self.advance(); // saute le mot de la routine en erreur
+            let mut profondeur = 0usize;
+            loop {
+                match &self.current().token {
+                    Token::Eof => return,
+                    Token::Debut => profondeur += 1,
+                    Token::Fin => {
+                        self.advance();
+                        profondeur = profondeur.saturating_sub(1);
+                        if profondeur == 0 {
+                            return;
+                        }
+                        continue;
+                    }
+                    t if profondeur == 0 && est_routine(t) => return,
+                    _ => {}
+                }
+                self.advance();
+            }
+        }
+        self.advance(); // progresse toujours d'au moins un token
+        while !matches!(self.current().token, Token::Eof) && !est_routine(&self.current().token) {
+            self.advance();
+        }
     }
 
     /// Parse un bloc d'instructions jusqu'à l'un des tokens d'arrêt.
@@ -403,6 +518,7 @@ impl<'a> Parser<'a> {
     /// au-delà : le curseur est encore dessus à l'appel).
     fn parse_appel_statement(&mut self, name: &str) -> CompileResult<Statement> {
         let name = name.to_string();
+        let span = self.current().span;
         self.advance(); // saute le nom
         self.advance(); // saute `(`
         let mut args = Vec::new();
@@ -418,6 +534,11 @@ impl<'a> Parser<'a> {
         }
         self.expect(Token::RParen, "`)` pour fermer l'appel")?;
         self.expect(Token::Semicolon, "`;` en fin d'instruction")?;
+        self.appels.push(SiteAppel {
+            nom: name.clone(),
+            nb_arguments: args.len(),
+            span,
+        });
         Ok(Statement::Appel { name, args })
     }
 
@@ -433,6 +554,11 @@ impl<'a> Parser<'a> {
             "`renvoie <type>` après les paramètres (`fonction f(x : in entier) renvoie entier`)",
         )?;
         let ret = self.parse_type_allow_unsized()?;
+        self.signatures.push(Signature {
+            nom: name.clone(),
+            fonction: true,
+            params: params.clone(),
+        });
         self.expect(Token::Debut, "`debut` après l'en-tête de la fonction")?;
         let body = self.parse_routine_body("`fin` pour fermer la fonction")?;
         Ok(Statement::Fonction {
@@ -457,6 +583,11 @@ impl<'a> Parser<'a> {
         } else {
             Vec::new()
         };
+        self.signatures.push(Signature {
+            nom: name.clone(),
+            fonction: false,
+            params: params.clone(),
+        });
         self.expect(
             Token::Debut,
             "`(` pour les paramètres ou `debut` après le nom de la procédure",
@@ -820,6 +951,8 @@ impl<'a> Parser<'a> {
             tokens: self.tokens,
             pos: self.pos + 1,
             eof: self.eof.clone(),
+            appels: Vec::new(),
+            signatures: Vec::new(),
         };
         probe.expect(Token::LParen, "").is_ok()
             && probe.parse_expr().is_ok()
@@ -1181,6 +1314,7 @@ impl<'a> Parser<'a> {
                 Some(Token::LParen)
             );
             if next_is_lparen {
+                let span = current.span;
                 self.advance(); // saute le nom
                 self.advance(); // saute `(`
                 let mut args = Vec::new();
@@ -1195,6 +1329,11 @@ impl<'a> Parser<'a> {
                     }
                 }
                 self.expect(Token::RParen, "`)` pour fermer l'appel")?;
+                self.appels.push(SiteAppel {
+                    nom: name.clone(),
+                    nb_arguments: args.len(),
+                    span,
+                });
                 return Ok(Expr::Appel { name, args });
             }
         }

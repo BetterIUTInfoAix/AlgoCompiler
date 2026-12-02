@@ -23,6 +23,29 @@ pub enum Type {
     Constante(Box<Type>),
 }
 
+impl std::fmt::Display for Type {
+    /// Type écrit comme dans le cours : `entier`, `tableau_de [3] entier`…
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Type::Entier => write!(f, "entier"),
+            Type::EntierNaturel => write!(f, "entier_naturel"),
+            Type::Reel => write!(f, "reel"),
+            Type::Booleen => write!(f, "booleen"),
+            Type::Caractere => write!(f, "caractere"),
+            Type::Chaine => write!(f, "string"),
+            Type::Tableau {
+                size: Some(n),
+                element_type,
+            } => write!(f, "tableau_de [{n}] {element_type}"),
+            Type::Tableau {
+                size: None,
+                element_type,
+            } => write!(f, "tableau_de {element_type}"),
+            Type::Constante(inner) => write!(f, "constante {inner}"),
+        }
+    }
+}
+
 /// Mode de passage d'un paramètre de sous-programme.
 ///
 /// - `in` : lecture seule (le sous-programme ne modifie pas la variable) ;
@@ -35,12 +58,29 @@ pub enum Mode {
     InOut,
 }
 
+impl std::fmt::Display for Mode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Mode::In => "in",
+            Mode::Out => "out",
+            Mode::InOut => "in_out",
+        })
+    }
+}
+
 /// Paramètre formel d'une fonction ou procédure : `nom : mode type`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Param {
     pub name: String,
     pub mode: Mode,
     pub ty: Type,
+}
+
+impl std::fmt::Display for Param {
+    /// `nom : mode type`, comme dans l'en-tête.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} : {} {}", self.name, self.mode, self.ty)
+    }
 }
 
 /// Opérateur binaire pour les expressions.

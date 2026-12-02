@@ -38,7 +38,11 @@ cargo run -- exemples/hello.algo   # affiche le Python généré
   `renvoie`, `algorithme debut fin`), `saisir`, intégrées
   (`taille`, `modulo`, `rand`) ;
 - erreurs localisées en français (ligne, colonne, extrait, aide), codes
-  stables `E001`–`E301` ;
+  stables `E001`–`E401`, **toutes signalées d'un coup** : erreurs lexicales,
+  une erreur de syntaxe par routine, appels au mauvais nombre d'arguments
+  (`E401`) ;
+- module WASM pour Node.js (`check_algo`), publié à chaque Release, utilisé
+  par l'extension VS Code pour afficher les erreurs dans l'éditeur ;
 - zéro dépendance externe (Rust édition 2024).
 
 ## Documentation
