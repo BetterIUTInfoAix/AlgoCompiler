@@ -1,0 +1,6 @@
+pour (i variant_de 1 a 10) faire
+    si (modulo (i, 2) vaut 1)
+        continue;
+    fsi
+    afficher (i);
+ffaire

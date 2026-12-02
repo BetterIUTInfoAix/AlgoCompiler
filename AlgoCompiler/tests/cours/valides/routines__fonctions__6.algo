@@ -1,0 +1,6 @@
+procedure lireNote(n : out entier)
+debut
+    n <- 0;
+    afficher ("Note ? ");
+    saisir (n);
+fin

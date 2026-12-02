@@ -1,0 +1,4 @@
+algorithme monPremier
+debut
+    afficher ("Bonjour");
+fin

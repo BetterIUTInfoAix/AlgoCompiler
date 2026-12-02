@@ -1,0 +1,5 @@
+declarer KtauxTva : constante reel <- 0.2;
+declarer prixHT : reel;
+declarer prixTTC : reel;
+saisir (prixHT);
+prixTTC <- prixHT * (1 + KtauxTva);

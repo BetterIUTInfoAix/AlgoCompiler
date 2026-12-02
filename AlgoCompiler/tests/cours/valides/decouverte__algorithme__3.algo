@@ -1,0 +1,4 @@
+fonction double(x : in entier) renvoie entier
+debut
+    renvoie x * 2;
+fin

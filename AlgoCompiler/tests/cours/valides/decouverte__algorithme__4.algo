@@ -1,0 +1,5 @@
+algorithme presentation
+debut
+    afficher ("Léa");
+    afficher (19);
+fin

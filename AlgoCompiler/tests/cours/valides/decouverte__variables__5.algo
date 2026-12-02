@@ -1,0 +1,3 @@
+declarer moyenne : reel;
+moyenne <- 12.5;
+afficher (moyenne);

@@ -1,0 +1,2 @@
+declarer prix : tableau_de [10] reel;
+afficher (taille (prix));

@@ -1,0 +1,2 @@
+declarer age : entier;
+age <- 19;

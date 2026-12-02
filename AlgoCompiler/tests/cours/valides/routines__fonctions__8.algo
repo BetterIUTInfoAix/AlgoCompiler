@@ -1,0 +1,7 @@
+procedure echanger(a : in_out entier, b : in_out entier)
+debut
+    declarer tmp : entier;
+    tmp <- a;
+    a <- b;
+    b <- tmp;
+fin

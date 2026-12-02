@@ -1,0 +1,4 @@
+fonction isMultiple(x : in entier, k : in entier) renvoie booleen
+debut
+    renvoie modulo (x, k) vaut 0;
+fin

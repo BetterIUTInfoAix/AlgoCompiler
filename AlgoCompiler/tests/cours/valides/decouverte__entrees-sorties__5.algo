@@ -1,0 +1,3 @@
+declarer prenom : string;
+saisir (prenom);
+afficher ("Bonjour " + prenom);

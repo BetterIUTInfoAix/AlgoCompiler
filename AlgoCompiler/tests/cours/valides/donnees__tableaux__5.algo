@@ -1,0 +1,9 @@
+algorithme saisirPrenoms
+debut
+    declarer noms : tableau_de [5] string;
+    pour (i variant_de 0 a 4) faire
+        afficher ("Prénom ? ");
+        saisir (noms[i]);
+    ffaire
+    afficher (taille (noms));
+fin

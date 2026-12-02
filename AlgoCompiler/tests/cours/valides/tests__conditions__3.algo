@@ -1,0 +1,8 @@
+choix_sur (jour)
+    cas 1 :
+        afficher ("Lundi");
+    cas 2 :
+        afficher ("Mardi");
+    autre :
+        afficher ("Autre jour");
+fchoix

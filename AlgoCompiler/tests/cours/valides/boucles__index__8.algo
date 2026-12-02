@@ -1,0 +1,5 @@
+pour (i variant_de 1 a 10) faire
+    si (i vaut 5)
+        sortie;
+    fsi
+ffaire

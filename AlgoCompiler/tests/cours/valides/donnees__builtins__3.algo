@@ -1,0 +1,3 @@
+declarer d : entier;
+d <- rand (1, 6);
+afficher (d);

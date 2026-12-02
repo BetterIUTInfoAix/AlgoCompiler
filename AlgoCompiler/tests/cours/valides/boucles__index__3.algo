@@ -1,0 +1,8 @@
+declarer mot : string;
+afficher ("Saisis un mot (stop pour terminer) : ");
+saisir (mot);
+jusqua (mot vaut "stop") faire
+    afficher (mot);
+    afficher ("Saisis un autre mot (stop pour terminer) : ");
+    saisir (mot);
+ffaire

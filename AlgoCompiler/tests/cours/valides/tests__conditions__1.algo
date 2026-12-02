@@ -1,0 +1,5 @@
+si (moyenne >= 10)
+    afficher ("Admis");
+sinon
+    afficher ("Recalé");
+fsi

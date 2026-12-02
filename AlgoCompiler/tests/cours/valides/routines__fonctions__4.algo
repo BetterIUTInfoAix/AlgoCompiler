@@ -1,0 +1,4 @@
+declarer compteur : entier;
+compteur <- 5;
+incrementer (compteur);
+afficher (compteur);

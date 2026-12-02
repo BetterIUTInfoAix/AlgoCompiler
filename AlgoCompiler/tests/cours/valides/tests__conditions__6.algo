@@ -1,0 +1,8 @@
+choix_sur (mois)
+    cas 1 :
+        afficher ("janvier");
+    cas 2 :
+        afficher ("fevrier");
+    autre :
+        afficher ("mois inconnu");
+fchoix

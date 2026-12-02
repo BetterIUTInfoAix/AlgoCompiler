@@ -1,0 +1,4 @@
+declarer code : entier;
+repeter
+    saisir (code);
+tant_que (code ne_vaut_pas 1234)

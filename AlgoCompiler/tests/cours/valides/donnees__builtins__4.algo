@@ -1,0 +1,7 @@
+declarer c : caractere;
+saisir (c);
+si (isalpha (c))
+    afficher ("C’est une lettre");
+sinon
+    afficher ("Ce n’est pas une lettre");
+fsi

@@ -1,0 +1,4 @@
+fonction carre(x : in entier) renvoie entier
+debut
+    renvoie x * x;
+fin

@@ -100,6 +100,15 @@ pub enum Expr {
     },
 }
 
+/// Cible d'un `saisir` : une variable ou une case de tableau.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SaisirCible {
+    /// `saisir (n);`
+    Variable(String),
+    /// `saisir (noms[i]);` (forme du cours, tableaux)
+    Element { base: String, index: Expr },
+}
+
 /// Instruction algorithmique.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Statement {
@@ -177,8 +186,9 @@ pub enum Statement {
     },
     /// `renvoie expr;` (valeur rendue par une fonction)
     Renvoie(Expr),
-    /// `saisir (var);` (lecture au clavier, éventuellement plusieurs variables)
-    Saisir(Vec<String>),
+    /// `saisir (var);` (lecture au clavier, éventuellement plusieurs cibles :
+    /// variables ou cases de tableau, `saisir (noms[i]);`)
+    Saisir(Vec<SaisirCible>),
     /// `ligne_suivante;` (saute une ligne à l'affichage)
     LigneSuivante,
     /// `nom(args);` (appel de procédure en position d'instruction)

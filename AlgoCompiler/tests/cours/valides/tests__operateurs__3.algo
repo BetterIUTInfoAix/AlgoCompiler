@@ -1,0 +1,3 @@
+si (fichierExiste("ADetruire") ET_ALORS dateCreation("ADetruire") < dateSeuil)
+    effacerFichier("ADetruire");
+fsi

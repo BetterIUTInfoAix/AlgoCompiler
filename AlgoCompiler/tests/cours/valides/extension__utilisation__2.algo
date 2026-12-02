@@ -1,0 +1,4 @@
+pour (i variant_de min a max)
+faire
+    afficher (i);
+ffaire

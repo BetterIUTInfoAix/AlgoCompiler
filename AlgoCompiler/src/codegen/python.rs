@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::parser::{BinOp, Expr, Mode, Param, Program, Statement, Type, UnOp};
+use crate::parser::{BinOp, Expr, Mode, Param, Program, SaisirCible, Statement, Type, UnOp};
 
 /// Niveau d'indentation Python (4 espaces par niveau).
 const INDENT: &str = "    ";
@@ -459,10 +459,21 @@ fn gen_statement(stmt: &Statement, level: usize, output: &mut String, ctx: &Ctx)
             indent(level, output);
             output.push_str(&format!("return {}\n", python_expr(value)));
         }
-        Statement::Saisir(vars) => {
-            for var in vars {
+        Statement::Saisir(cibles) => {
+            for cible in cibles {
                 indent(level, output);
-                output.push_str(&format!("{var} = {}\n", python_input(var, ctx)));
+                match cible {
+                    SaisirCible::Variable(var) => {
+                        output.push_str(&format!("{var} = {}\n", python_input(var, ctx)));
+                    }
+                    SaisirCible::Element { base, index } => {
+                        output.push_str(&format!(
+                            "{base}[{}] = {}\n",
+                            python_expr(index),
+                            python_input_element(base, ctx)
+                        ));
+                    }
+                }
             }
         }
         Statement::LigneSuivante => {
@@ -494,7 +505,20 @@ fn python_params(params: &[Param]) -> String {
 ///
 /// Sans type connu, on lit une chaîne brute (`input()`).
 fn python_input(var: &str, ctx: &Ctx) -> String {
-    match ctx.types.get(&Ctx::key(var)) {
+    python_input_type(ctx.types.get(&Ctx::key(var)))
+}
+
+/// `input()` converti selon le type des éléments du tableau `base`
+/// (`saisir (notes[i]);` → `notes[i] = int(input())`).
+fn python_input_element(base: &str, ctx: &Ctx) -> String {
+    match ctx.types.get(&Ctx::key(base)) {
+        Some(Type::Tableau { element_type, .. }) => python_input_type(Some(element_type)),
+        _ => python_input_type(None),
+    }
+}
+
+fn python_input_type(ty: Option<&Type>) -> String {
+    match ty {
         Some(Type::Entier | Type::EntierNaturel) => "int(input())".to_string(),
         Some(Type::Reel) => "float(input())".to_string(),
         _ => "input()".to_string(),
@@ -1086,5 +1110,11 @@ mod tests {
             python(source),
             "def est_pair(x: int) -> bool:\n    return (x % 2) == 0\nif est_pair(n):\n    print(\"pair\")\nelse:\n    print(\"impair\")\n"
         );
+    }
+
+    #[test]
+    fn saisir_case_de_tableau_en_python() {
+        let code = python("declarer notes : tableau_de [2] entier;\nsaisir (notes[1]);");
+        assert!(code.contains("notes[1] = int(input())"), "{code}");
     }
 }
