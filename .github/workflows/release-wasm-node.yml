@@ -1,0 +1,75 @@
+name: Release du module WASM (Node)
+
+# Construit le module WASM pour Node.js (`check_algo`, `compile_algo`,
+# `run_algo`) et l'attache à la Release GitHub du tag, avec son empreinte
+# SHA-256. Utilisé par l'extension VS Code BetterAlgoPapier pour afficher
+# les erreurs dans l'éditeur.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Tag existant à (re)publier (ex : v0.2.0)"
+        required: true
+        type: string
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  wasm-node:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      # Passé par l'environnement, jamais interpolé dans un script.
+      TAG: ${{ github.event.inputs.tag_name || github.ref_name }}
+
+    steps:
+      - name: Checkout du tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: refs/tags/${{ github.event.inputs.tag_name || github.ref_name }}
+
+      - name: Installer Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: playground/package-lock.json
+
+      - name: Ajouter la cible WASM à Rust
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Tests (compilateur et pont WASM)
+        run: |
+          (cd AlgoCompiler && cargo test)
+          (cd playground && cargo test)
+
+      - name: Construire le module WASM pour Node
+        working-directory: playground
+        run: |
+          npm ci
+          npx wasm-pack build --target nodejs --out-dir pkg-node --release
+
+      - name: Empaqueter avec son empreinte
+        run: |
+          ARCHIVE="algocompiler-wasm-node-${TAG}.tgz"
+          tar -czf "$ARCHIVE" -C playground/pkg-node \
+            algo_playground.js algo_playground_bg.wasm algo_playground.d.ts package.json
+          sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"
+          cat "$ARCHIVE.sha256"
+          echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+
+      - name: Attacher à la Release du tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$ARCHIVE" "$ARCHIVE.sha256" --clobber
+          else
+            gh release create "$TAG" "$ARCHIVE" "$ARCHIVE.sha256" --verify-tag --generate-notes
+          fi

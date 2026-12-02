@@ -2,6 +2,7 @@ use std::env;
 use std::fs;
 use std::process;
 
+use betteralgo::analyse::analyser;
 use betteralgo::codegen::generate_python;
 use betteralgo::errors::CompileError;
 use betteralgo::lexer::tokenize;
@@ -27,15 +28,20 @@ fn main() {
         }
     };
 
-    let tokens = match tokenize(&source) {
-        Ok(tokens) => tokens,
-        Err(err) => {
+    // Toutes les erreurs d'un coup (lexique, syntaxe, nombre d'arguments).
+    let erreurs = analyser(&source);
+    if !erreurs.is_empty() {
+        for err in &erreurs {
             err.report(&source, Some(path));
-            process::exit(1);
         }
-    };
+        if erreurs.len() > 1 {
+            eprintln!("{} erreurs.", erreurs.len());
+        }
+        process::exit(1);
+    }
 
-    let program = match parse(&tokens) {
+    // Source valide : l'analyse simple ne peut plus échouer.
+    let program = match tokenize(&source).and_then(|tokens| parse(&tokens)) {
         Ok(program) => program,
         Err(err) => {
             err.report(&source, Some(path));

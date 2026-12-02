@@ -56,6 +56,43 @@ pub fn run_algo(source: &str, inputs_json: &str, seed: u32) -> String {
     }
 }
 
+/// Analyse un source `.algo` et renvoie **toutes** ses erreurs en JSON
+/// (pour un éditeur : extension VS Code, playground).
+///
+/// Tableau, vide si le programme est valide, trié par position :
+/// `[{"code":"E101","phase":"syntaxe","line":3,"column":5,"length":2,
+///    "message":"…","hint":"…"|null}, …]`
+///
+/// `line` / `column` commencent à 1, `length` est en caractères. Voir
+/// `betteralgo::analyse::analyser` pour ce qui est signalé.
+#[wasm_bindgen]
+pub fn check_algo(source: &str) -> String {
+    let diagnostics: Vec<String> = betteralgo::analyse::analyser(source)
+        .iter()
+        .map(|err| {
+            let (line, column, length) = match err.span {
+                Some(span) => (
+                    span.line.to_string(),
+                    span.column.to_string(),
+                    span.length.to_string(),
+                ),
+                None => ("null".to_string(), "null".to_string(), "null".to_string()),
+            };
+            let hint = match &err.hint {
+                Some(hint) => format!("\"{}\"", json_escape(hint)),
+                None => "null".to_string(),
+            };
+            format!(
+                "{{\"code\":\"{}\",\"phase\":\"{}\",\"line\":{line},\"column\":{column},\"length\":{length},\"message\":\"{}\",\"hint\":{hint}}}",
+                err.code(),
+                err.kind.phase(),
+                json_escape(&err.kind.message()),
+            )
+        })
+        .collect();
+    format!("[{}]", diagnostics.join(","))
+}
+
 fn runtime_error_json(message: &str) -> String {
     format!(
         "{{\"ok\":false,\"code\":\"E301\",\"phase\":\"exécution\",\"line\":null,\"column\":null,\"message\":\"{}\",\"hint\":null,\"rendered\":\"Erreur d'exécution : {}\"}}",
@@ -198,6 +235,27 @@ mod tests {
         assert!(out.contains("\"ok\":false"), "{out}");
         assert!(out.contains("\"code\":\"E101\""), "{out}");
         assert!(out.contains("vouliez-vous dire"), "{out}");
+    }
+
+    #[test]
+    fn check_programme_valide_renvoie_un_tableau_vide() {
+        assert_eq!(check_algo("afficher(1);"), "[]");
+    }
+
+    #[test]
+    fn check_renvoie_toutes_les_erreurs_localisees() {
+        let source = "fonction f(x : in entier) renvoie entier\ndebut\nrenvoie x;\nfin\nprocedure a\ndebut\nsi (x <- 1)\nafficher(1);\nfsi\nfin\nafficher(f());";
+        let out = check_algo(source);
+        assert!(out.starts_with("[{\"code\":\"E101\""), "{out}");
+        assert!(
+            out.contains("\"line\":7,\"column\":7,\"length\":2"),
+            "{out}"
+        );
+        assert!(
+            out.contains("\"code\":\"E401\",\"phase\":\"sémantique\""),
+            "{out}"
+        );
+        assert!(out.contains("attend 1 argument : `x : in entier`"), "{out}");
     }
 
     #[test]

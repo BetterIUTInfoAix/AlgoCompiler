@@ -14,7 +14,21 @@ use crate::errors::{CompileError, CompileResult, Span};
 ///
 /// Les positions (`line`, `column`) sont comptées en caractères (1-based).
 pub fn tokenize(source: &str) -> CompileResult<Vec<SpannedToken>> {
-    Lexer::new(source).run()
+    let mut lexer = Lexer::new(source);
+    lexer.scan(false)?;
+    Ok(lexer.finish())
+}
+
+/// Comme [`tokenize`], mais continue après une erreur : renvoie les tokens
+/// lisibles et toutes les erreurs lexicales (pour un éditeur, qui veut les
+/// voir d'un coup). Le caractère fautif, ou la chaîne non fermée jusqu'à la
+/// fin de ligne, est ignoré.
+pub fn tokenize_all(source: &str) -> (Vec<SpannedToken>, Vec<CompileError>) {
+    let mut lexer = Lexer::new(source);
+    // En mode collecte, `scan` ne renvoie jamais d'erreur.
+    let _ = lexer.scan(true);
+    let erreurs = std::mem::take(&mut lexer.errors);
+    (lexer.finish(), erreurs)
 }
 
 /// Analyseur lexic : état mutable de la progression dans le source.
@@ -27,6 +41,8 @@ struct Lexer<'a> {
     line: usize,
     column: usize,
     tokens: Vec<SpannedToken>,
+    /// Erreurs collectées en mode reprise ([`tokenize_all`]).
+    errors: Vec<CompileError>,
 }
 
 impl<'a> Lexer<'a> {
@@ -38,6 +54,7 @@ impl<'a> Lexer<'a> {
             line: 1,
             column: 1,
             tokens: Vec::new(),
+            errors: Vec::new(),
         }
     }
 
@@ -70,7 +87,10 @@ impl<'a> Lexer<'a> {
         self.tokens.push(SpannedToken::new(token, span));
     }
 
-    fn run(mut self) -> CompileResult<Vec<SpannedToken>> {
+    /// Parcourt tout le source. Sans `collecter`, s'arrête à la première
+    /// erreur ; avec, la range dans `errors` et continue (en avançant d'au
+    /// moins un caractère pour ne jamais boucler).
+    fn scan(&mut self, collecter: bool) -> CompileResult<()> {
         while let Some(c) = self.peek() {
             if c.is_whitespace() {
                 self.bump();
@@ -81,36 +101,84 @@ impl<'a> Lexer<'a> {
                 continue;
             }
 
-            match c {
-                '(' => self.push_simple(Token::LParen),
-                ')' => self.push_simple(Token::RParen),
-                '[' => self.push_simple(Token::LBracket),
-                ']' => self.push_simple(Token::RBracket),
-                ',' => self.push_simple(Token::Comma),
-                ';' => self.push_simple(Token::Semicolon),
-                ':' => self.push_simple(Token::Colon),
-                '-' => self.push_simple(Token::Minus),
-                '+' => self.push_simple(Token::Plus),
-                '*' => self.push_simple(Token::Star),
-                '/' => self.push_simple(Token::Slash),
-                '<' => self.scan_lt_or_assign()?,
-                '>' => self.scan_gt_or_ge()?,
-                '"' => self.scan_string()?,
-                '\'' => self.scan_char()?,
-                c if c.is_ascii_digit() => self.scan_number()?,
-                c if c.is_alphabetic() => self.scan_word(),
-                c => {
-                    return Err(CompileError::unknown_character(
-                        c,
-                        Span::new(self.line, self.column, 1),
-                    ));
+            let avant = self.pos;
+            let resultat = match c {
+                '(' => {
+                    self.push_simple(Token::LParen);
+                    Ok(())
+                }
+                ')' => {
+                    self.push_simple(Token::RParen);
+                    Ok(())
+                }
+                '[' => {
+                    self.push_simple(Token::LBracket);
+                    Ok(())
+                }
+                ']' => {
+                    self.push_simple(Token::RBracket);
+                    Ok(())
+                }
+                ',' => {
+                    self.push_simple(Token::Comma);
+                    Ok(())
+                }
+                ';' => {
+                    self.push_simple(Token::Semicolon);
+                    Ok(())
+                }
+                ':' => {
+                    self.push_simple(Token::Colon);
+                    Ok(())
+                }
+                '-' => {
+                    self.push_simple(Token::Minus);
+                    Ok(())
+                }
+                '+' => {
+                    self.push_simple(Token::Plus);
+                    Ok(())
+                }
+                '*' => {
+                    self.push_simple(Token::Star);
+                    Ok(())
+                }
+                '/' => {
+                    self.push_simple(Token::Slash);
+                    Ok(())
+                }
+                '<' => self.scan_lt_or_assign(),
+                '>' => self.scan_gt_or_ge(),
+                '"' => self.scan_string(),
+                '\'' => self.scan_char(),
+                c if c.is_ascii_digit() => self.scan_number(),
+                c if c.is_alphabetic() => {
+                    self.scan_word();
+                    Ok(())
+                }
+                c => Err(CompileError::unknown_character(
+                    c,
+                    Span::new(self.line, self.column, 1),
+                )),
+            };
+            if let Err(err) = resultat {
+                if !collecter {
+                    return Err(err);
+                }
+                self.errors.push(err);
+                if self.pos == avant {
+                    self.bump();
                 }
             }
         }
+        Ok(())
+    }
 
+    /// Ajoute le token de fin de fichier et rend la liste.
+    fn finish(mut self) -> Vec<SpannedToken> {
         let eof_span = Span::eof(self.source);
         self.tokens.push(SpannedToken::new(Token::Eof, eof_span));
-        Ok(self.tokens)
+        self.tokens
     }
 
     /// Ignore une fin de ligne après `//` (le retour à la ligne lui-même est
