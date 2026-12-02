@@ -8,6 +8,7 @@
 use std::fs;
 use std::path::Path;
 
+use betteralgo::analyse::analyser;
 use betteralgo::codegen::generate_python;
 use betteralgo::lexer::tokenize;
 use betteralgo::parser::parse;
@@ -51,6 +52,32 @@ fn les_exemples_du_cours_sont_acceptes() {
     assert!(
         refus.is_empty(),
         "exemples du cours refusés :\n{}",
+        refus.join("\n")
+    );
+}
+
+/// L'analyse complète (toutes les erreurs, y compris `E401`) ne doit rien
+/// signaler sur un programme valide du cours : c'est le garde-fou contre les
+/// faux positifs que verrait l'extension VS Code.
+#[test]
+fn les_exemples_du_cours_passent_l_analyse_complete() {
+    let refus: Vec<String> = exemples("valides")
+        .into_iter()
+        .filter_map(|(nom, source)| {
+            let erreurs = analyser(&source);
+            (!erreurs.is_empty()).then(|| {
+                let details = erreurs
+                    .iter()
+                    .map(|e| e.short(Some(&nom)))
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                format!("{nom} : {details}")
+            })
+        })
+        .collect();
+    assert!(
+        refus.is_empty(),
+        "erreurs signalées sur des exemples valides du cours :\n{}",
         refus.join("\n")
     );
 }
