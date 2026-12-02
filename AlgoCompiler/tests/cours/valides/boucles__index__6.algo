@@ -1,0 +1,8 @@
+declarer x : entier;
+boucle
+    saisir (x);
+    si (x vaut 0)
+        sortie;
+    fsi
+    afficher (x * 2);
+fboucle

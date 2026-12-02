@@ -1,0 +1,3 @@
+afficher ("Ligne 1");
+ligne_suivante;
+afficher ("Ligne 2");

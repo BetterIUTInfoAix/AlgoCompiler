@@ -1,0 +1,8 @@
+algorithme boucleInfinie
+debut
+    declarer age : entier;
+    age <- 0;
+    tant_que (age vaut 0) faire
+        afficher ("Donne ton âge");
+    ffaire
+fin

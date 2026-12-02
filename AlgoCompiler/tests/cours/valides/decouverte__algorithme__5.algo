@@ -1,0 +1,5 @@
+procedure deuxLignes
+debut
+    afficher ("Première ligne");
+    afficher ("Deuxième ligne");
+fin

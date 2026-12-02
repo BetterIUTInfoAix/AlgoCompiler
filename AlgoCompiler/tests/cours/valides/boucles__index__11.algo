@@ -1,0 +1,5 @@
+declarer mdp : string;
+repeter
+    afficher ("Mot de passe ? ");
+    saisir (mdp);
+jusqua (mdp vaut "casali")

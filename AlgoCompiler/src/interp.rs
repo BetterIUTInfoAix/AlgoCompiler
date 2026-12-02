@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::parser::{BinOp, Expr, Mode, Param, Program, Statement, Type, UnOp};
+use crate::parser::{BinOp, Expr, Mode, Param, Program, SaisirCible, Statement, Type, UnOp};
 
 /// Nombre d'instructions exécutées avant de suspecter une boucle infinie.
 const DEFAULT_MAX_STEPS: u64 = 5_000_000;
@@ -510,9 +510,9 @@ impl<'a> Interp<'a> {
                 let value = self.eval_expr(expr)?;
                 Ok(Flow::Return(value))
             }
-            Statement::Saisir(vars) => {
-                for var in vars {
-                    self.exec_saisir(var)?;
+            Statement::Saisir(cibles) => {
+                for cible in cibles {
+                    self.exec_saisir(cible)?;
                 }
                 Ok(Flow::Next)
             }
@@ -589,29 +589,61 @@ impl<'a> Interp<'a> {
         }
     }
 
-    /// `saisir (var);` : consomme une ligne d'entrée, convertie selon le type.
-    fn exec_saisir(&mut self, var: &str) -> RuntimeResult<()> {
+    /// `saisir (cible);` : consomme une ligne d'entrée, convertie selon le
+    /// type de la variable ou de l'élément de tableau visé.
+    fn exec_saisir(&mut self, cible: &SaisirCible) -> RuntimeResult<()> {
+        let (nom, indice) = match cible {
+            SaisirCible::Variable(var) => (var.as_str(), None),
+            SaisirCible::Element { base, index } => (base.as_str(), Some(self.eval_expr(index)?)),
+        };
+        let affiche = match indice {
+            Some(_) => format!("{nom}[…]"),
+            None => nom.to_string(),
+        };
         let raw = self
             .inputs
             .get(self.input_pos)
             .ok_or_else(|| {
                 RuntimeError::new(format!(
-                    "saisir : aucune entrée fournie pour «{var}» — ajoutez une ligne dans les entrées"
+                    "saisir : aucune entrée fournie pour «{affiche}» — ajoutez une ligne dans les entrées"
                 ))
             })
             .cloned()?;
         self.input_pos += 1;
-        let slot = self.lookup_mut(var)?;
+        let slot = self.lookup_mut(nom)?;
         if slot.constant {
             return Err(RuntimeError::new(format!(
-                "on ne modifie pas la constante «{var}»"
+                "on ne modifie pas la constante «{nom}»"
             )));
         }
         let ty = match &slot.ty {
             Type::Constante(inner) => inner.as_ref().clone(),
             ty => ty.clone(),
         };
-        let value = match ty {
+        let Some(indice) = indice else {
+            slot.value = Some(Self::convertir_saisie(raw, &ty)?);
+            return Ok(());
+        };
+        let Type::Tableau { element_type, .. } = ty else {
+            return Err(RuntimeError::new(format!("«{nom}» n'est pas un tableau")));
+        };
+        let value = Self::convertir_saisie(raw, &element_type)?;
+        let items = match slot.value.as_mut() {
+            Some(Value::Tableau(items)) => items,
+            _ => {
+                return Err(RuntimeError::new(format!(
+                    "«{nom}» n'a pas encore reçu de valeur"
+                )));
+            }
+        };
+        let i = Self::check_index(&indice, items.len())?;
+        items[i] = value;
+        Ok(())
+    }
+
+    /// Convertit une ligne saisie au clavier selon le type attendu.
+    fn convertir_saisie(raw: String, ty: &Type) -> RuntimeResult<Value> {
+        Ok(match ty {
             Type::Entier | Type::EntierNaturel => {
                 raw.trim().parse::<i64>().map(Value::Entier).map_err(|_| {
                     RuntimeError::new(format!("«{}» n'est pas un entier", raw.trim()))
@@ -646,13 +678,11 @@ impl<'a> Interp<'a> {
             Type::Chaine => Value::Chaine(raw),
             Type::Tableau { .. } => {
                 return Err(RuntimeError::new(
-                    "on ne peut pas saisir un tableau entier — saisissez ses cases une par une (`saisir (t[i]);` est interdit : utilisez une variable)",
+                    "on ne peut pas saisir un tableau entier — saisissez ses cases une par une (`saisir (t[i]);`)",
                 ));
             }
-            Type::Constante(_) => unreachable!("résolu ci-dessus"),
-        };
-        slot.value = Some(value);
-        Ok(())
+            Type::Constante(inner) => return Self::convertir_saisie(raw, inner),
+        })
     }
 
     /// `nom(args);` en instruction : appel de procédure.
@@ -1303,5 +1333,19 @@ mod tests {
         let n: i64 = out.trim().parse().expect("un entier");
         assert!((1..=6).contains(&n), "{n}");
         assert!(run_err("afficher(rand (6, 1));", &[]).contains("minimum"));
+    }
+
+    #[test]
+    fn repeter_tant_que_repete_tant_que_la_condition_est_vraie() {
+        let source =
+            "declarer n : entier <- 0;\nrepeter\nn <- n + 1;\ntant_que (n < 3)\nafficher (n);";
+        assert_eq!(run_ok(source, &[]), "3\n");
+    }
+
+    #[test]
+    fn saisir_dans_une_case_de_tableau() {
+        let source = "declarer notes : tableau_de [2] entier;\npour (i variant_de 0 a 1) faire\nsaisir (notes[i]);\nffaire\nafficher (notes[0] + notes[1]);";
+        assert_eq!(run_ok(source, &["12", "15"]), "27\n");
+        assert!(run_err(source, &["12", "abc"]).contains("n'est pas un entier"));
     }
 }

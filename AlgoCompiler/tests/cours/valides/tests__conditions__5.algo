@@ -1,0 +1,7 @@
+si (age vaut 18)
+    afficher ("Tout juste majeur");
+sinon_si (age >= 18)
+    afficher ("Majeur");
+sinon
+    afficher ("Mineur");
+fsi

@@ -1,0 +1,4 @@
+procedure incrementer(c : in_out entier)
+debut
+    c <- c + 1;
+fin

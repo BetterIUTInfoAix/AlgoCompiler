@@ -1,0 +1,8 @@
+declarer a : entier;
+a <- 3;
+declarer b : entier;
+b <- 7;
+declarer tmp : entier;
+tmp <- a;
+a <- b;
+b <- tmp;

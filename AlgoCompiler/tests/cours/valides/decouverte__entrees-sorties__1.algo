@@ -1,0 +1,4 @@
+declarer age : entier;
+afficher ("Quel âge as-tu ? ");
+saisir (age);
+afficher (age);

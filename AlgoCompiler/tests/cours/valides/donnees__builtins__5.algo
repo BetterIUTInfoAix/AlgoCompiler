@@ -1,0 +1,5 @@
+declarer d1 : entier;
+declarer d2 : entier;
+d1 <- rand (1, 6);
+d2 <- rand (1, 6);
+afficher (d1 + d2);

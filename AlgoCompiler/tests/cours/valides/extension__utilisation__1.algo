@@ -1,0 +1,4 @@
+fonction nom(variable : in entier) renvoie entier
+debut
+    renvoie variable;
+fin

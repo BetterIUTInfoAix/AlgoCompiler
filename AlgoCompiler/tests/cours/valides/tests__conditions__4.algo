@@ -1,0 +1,5 @@
+si (age >= 18)
+    afficher ("Majeur");
+sinon
+    afficher ("Mineur");
+fsi

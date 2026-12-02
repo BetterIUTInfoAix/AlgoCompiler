@@ -1,0 +1,6 @@
+algorithme pairsJusqua20
+debut
+    pour (i variant_de 1 a 10) faire
+        afficher (i * 2);
+    ffaire
+fin

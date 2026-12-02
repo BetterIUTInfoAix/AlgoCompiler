@@ -1,0 +1,15 @@
+fonction isPair(x : in entier) renvoie booleen
+debut
+    renvoie modulo (x, 2) vaut 0;
+fin
+
+algorithme testPair
+debut
+    declarer n : entier;
+    saisir (n);
+    si (isPair (n))
+        afficher ("pair");
+    sinon
+        afficher ("impair");
+    fsi
+fin

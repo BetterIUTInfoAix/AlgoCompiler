@@ -1,0 +1,4 @@
+declarer code : entier;
+repeter
+    saisir (code);
+jusqua (code vaut 1234)

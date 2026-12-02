@@ -1,0 +1,11 @@
+algorithme saisirNotes
+debut
+    declarer notes : tableau_de [3] entier;
+    declarer note : entier;
+    pour (i variant_de 0 a 2) faire
+        afficher ("Note ? ");
+        saisir (note);
+        notes[i] <- note;
+    ffaire
+    afficher (taille (notes));
+fin

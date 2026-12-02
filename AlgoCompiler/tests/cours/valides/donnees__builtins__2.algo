@@ -1,0 +1,7 @@
+declarer lettre : caractere;
+saisir (lettre);
+si (isdigit (lettre))
+    afficher ("C’est un chiffre");
+sinon
+    afficher ("Ce n’est pas un chiffre");
+fsi

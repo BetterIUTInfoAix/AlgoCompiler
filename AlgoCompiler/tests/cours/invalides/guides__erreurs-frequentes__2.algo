@@ -1,0 +1,3 @@
+si (x <- 10)
+    afficher ("dix");
+fsi

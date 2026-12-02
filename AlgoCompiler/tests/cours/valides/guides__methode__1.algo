@@ -1,0 +1,12 @@
+algorithme moyenneDeuxNotes
+debut
+    declarer n1 : reel;
+    declarer n2 : reel;
+    declarer m : reel;
+    afficher ("Note 1 ? ");
+    saisir (n1);
+    afficher ("Note 2 ? ");
+    saisir (n2);
+    m <- (n1 + n2) / 2;
+    afficher (m);
+fin

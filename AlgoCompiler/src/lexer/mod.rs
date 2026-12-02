@@ -169,10 +169,14 @@ impl<'a> Lexer<'a> {
     }
 
     /// Chaîne entre guillemets doubles, fermée sur la même ligne.
+    ///
+    /// Les séquences d'échappement sont décodées comme pour les caractères
+    /// (`\n`, `\t`, `\r`, `\\`, `\'`, `\"`) : `"AEIOUY\""` est une chaîne
+    /// contenant un guillemet (exemple du cours, entrées-sorties).
     fn scan_string(&mut self) -> CompileResult<()> {
         let (start_line, start_col) = (self.line, self.column);
         self.bump(); // saute `"` ouvrant
-        let mut content = String::new();
+        let mut raw = String::new();
         loop {
             match self.peek() {
                 None | Some('\n') => {
@@ -185,14 +189,25 @@ impl<'a> Lexer<'a> {
                 }
                 Some('"') => {
                     self.bump(); // saute `"` fermant
-                    let length = content.chars().count() + 2; // guillemets inclus
+                    let length = raw.chars().count() + 2; // guillemets inclus
                     let span = Span::new(start_line, start_col, length);
-                    self.tokens
-                        .push(SpannedToken::new(Token::StringLit(content), span));
+                    self.tokens.push(SpannedToken::new(
+                        Token::StringLit(decode_escapes(&raw)),
+                        span,
+                    ));
                     return Ok(());
                 }
+                Some('\\') if !matches!(self.peek_at(1), None | Some('\n')) => {
+                    // Garde la séquence brute (`\"`) pour que le guillemet
+                    // échappé ne ferme pas la chaîne ; décodée à la fin.
+                    raw.push('\\');
+                    self.bump();
+                    if let Some(c) = self.bump() {
+                        raw.push(c);
+                    }
+                }
                 Some(c) => {
-                    content.push(c);
+                    raw.push(c);
                     self.bump();
                 }
             }
@@ -615,5 +630,14 @@ mod tests {
         assert!(kinds(&tokens).contains(&Token::RBracket));
         let tokens = tokenize("x <- f(a, b);").unwrap();
         assert!(kinds(&tokens).contains(&Token::Comma));
+    }
+
+    #[test]
+    fn test_chaine_avec_guillemet_echappe() {
+        // Exemple du cours (entrées-sorties) : `afficher ("AEIOUY\"");`.
+        let tokens = tokenize(r#"afficher ("AEIOUY\"");"#).unwrap();
+        assert!(kinds(&tokens).contains(&Token::StringLit("AEIOUY\"".to_string())));
+        // Un `\` final ne doit pas avaler la fin de ligne.
+        assert!(tokenize("\"a\\\n\"").is_err());
     }
 }

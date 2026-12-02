@@ -1,5 +1,5 @@
 mod ast;
-pub use ast::{BinOp, Expr, Mode, Param, Program, Statement, Type, UnOp};
+pub use ast::{BinOp, Expr, Mode, Param, Program, SaisirCible, Statement, Type, UnOp};
 
 use crate::errors::{CompileError, CompileResult, Span};
 use crate::lexer::{SpannedToken, Token};
@@ -375,14 +375,26 @@ impl<'a> Parser<'a> {
     fn parse_saisir(&mut self) -> CompileResult<Statement> {
         self.advance(); // saute `saisir`
         self.expect(Token::LParen, "`(` après `saisir`")?;
-        let mut vars = vec![self.expect_ident("le nom d'une variable à lire")?];
+        let mut cibles = vec![self.parse_saisir_cible()?];
         while matches!(self.current().token, Token::Comma) {
             self.advance(); // saute `,`
-            vars.push(self.expect_ident("le nom d'une variable à lire")?);
+            cibles.push(self.parse_saisir_cible()?);
         }
         self.expect(Token::RParen, "`)` pour fermer l'appel")?;
         self.expect(Token::Semicolon, "`;` en fin d'instruction")?;
-        Ok(Statement::Saisir(vars))
+        Ok(Statement::Saisir(cibles))
+    }
+
+    /// Cible d'un `saisir` : `nom` ou `nom[indice]` (case de tableau).
+    fn parse_saisir_cible(&mut self) -> CompileResult<SaisirCible> {
+        let name = self.expect_ident("le nom d'une variable à lire")?;
+        if !matches!(self.current().token, Token::LBracket) {
+            return Ok(SaisirCible::Variable(name));
+        }
+        self.advance(); // saute `[`
+        let index = self.parse_expr()?;
+        self.expect(Token::RBracket, "`]` pour fermer l'indice")?;
+        Ok(SaisirCible::Element { base: name, index })
     }
 
     /// `nom(args);` en position d'instruction (appel de procédure).
@@ -431,14 +443,24 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `procedure nom(params) debut … fin`
+    /// `procedure nom(params) debut … fin`, ou `procedure nom debut … fin`
+    /// sans parenthèses quand elle n'a pas de paramètre (forme du cours :
+    /// `procedure direBonjour`).
     fn parse_procedure(&mut self) -> CompileResult<Statement> {
         self.advance(); // saute `procedure`
         let name = self.expect_ident("le nom de la procédure")?;
-        self.expect(Token::LParen, "`(` après le nom de la procédure")?;
-        let params = self.parse_params()?;
-        self.expect(Token::RParen, "`)` pour fermer les paramètres")?;
-        self.expect(Token::Debut, "`debut` après l'en-tête de la procédure")?;
+        let params = if matches!(self.current().token, Token::LParen) {
+            self.advance(); // saute `(`
+            let params = self.parse_params()?;
+            self.expect(Token::RParen, "`)` pour fermer les paramètres")?;
+            params
+        } else {
+            Vec::new()
+        };
+        self.expect(
+            Token::Debut,
+            "`(` pour les paramètres ou `debut` après le nom de la procédure",
+        )?;
         let body = self.parse_routine_body("`fin` pour fermer la procédure")?;
         Ok(Statement::Procedure { name, params, body })
     }
@@ -675,11 +697,16 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `choix_sur expr entre (cas expr : ...)* [autre : ...] fchoix`
+    /// `choix_sur (expr) (cas expr : ...)* [autre : ...] fchoix`
+    ///
+    /// Forme du cours : `choix_sur (jour)`. L'ancienne forme
+    /// `choix_sur expr entre` reste acceptée (`entre` optionnel).
     fn parse_choix_sur(&mut self) -> CompileResult<Statement> {
         self.advance(); // saute `choix_sur`
         let expr = self.parse_expr()?;
-        self.expect(Token::Entre, "`entre` après `choix_sur <variable>`")?;
+        if matches!(self.current().token, Token::Entre) {
+            self.advance(); // saute `entre`
+        }
         let mut cases: Vec<(Expr, Vec<Statement>)> = Vec::new();
         let mut default: Option<Vec<Statement>> = None;
         loop {
@@ -740,19 +767,64 @@ impl<'a> Parser<'a> {
         Ok(Statement::Boucle(body))
     }
 
-    /// `repeter ... jusqua (cond) ;` (exécute au moins une fois).
+    /// `repeter ... jusqua (cond) [;]` ou `repeter ... tant_que (cond) [;]`
+    /// (exécute au moins une fois ; formes du cours, `;` facultatif).
+    ///
+    /// `repeter … tant_que (c)` répète tant que `c` est vraie : c'est
+    /// `repeter … jusqua (non c)`, représenté ainsi dans l'AST.
+    ///
+    /// Dans le corps, un `jusqua (c) faire` / `tant_que (c) faire` est une
+    /// boucle imbriquée et non la fin du `repeter` : on regarde si `faire`
+    /// suit la condition avant de décider.
     fn parse_repeter(&mut self) -> CompileResult<Statement> {
+        const CONTEXTE: &str =
+            "`jusqua (condition)` ou `tant_que (condition)` pour fermer le bloc `repeter`";
         self.advance(); // saute `repeter`
-        let body = self.parse_block_until(
-            &[Token::Jusqua],
-            "`jusqua (condition) ;` pour fermer le bloc `repeter`",
-        )?;
-        self.expect(Token::Jusqua, "`jusqua` après le bloc `repeter`")?;
-        self.expect(Token::LParen, "`(` après `jusqua`")?;
+        let mut body = Vec::new();
+        loop {
+            match self.current().token {
+                Token::Eof => {
+                    let span = self.current().span;
+                    return Err(CompileError::unexpected_eof(CONTEXTE, span)
+                        .with_hint(format!("bloc incomplet — il manque {CONTEXTE}")));
+                }
+                Token::Jusqua | Token::TantQue if !self.is_pre_tested_loop() => break,
+                _ => body.push(self.parse_statement()?),
+            }
+        }
+        let tant_que = matches!(self.current().token, Token::TantQue);
+        let mot = if tant_que { "tant_que" } else { "jusqua" };
+        self.advance(); // saute `jusqua` / `tant_que`
+        self.expect(Token::LParen, &format!("`(` après `{mot}`"))?;
         let condition = self.parse_expr()?;
         self.expect(Token::RParen, "`)` pour fermer la condition")?;
-        self.expect(Token::Semicolon, "`;` après `jusqua (condition)`")?;
+        if matches!(self.current().token, Token::Semicolon) {
+            self.advance(); // `;` facultatif
+        }
+        let condition = if tant_que {
+            Expr::UnOp {
+                op: UnOp::Not,
+                expr: Box::new(condition),
+            }
+        } else {
+            condition
+        };
         Ok(Statement::Repeter { body, condition })
+    }
+
+    /// Vrai si le `jusqua` / `tant_que` courant ouvre une boucle pré-testée
+    /// (`(cond) faire`) plutôt que de fermer un `repeter`. Ne consomme rien ;
+    /// une condition illisible est laissée à l'analyse normale (faux).
+    fn is_pre_tested_loop(&self) -> bool {
+        let mut probe = Parser {
+            tokens: self.tokens,
+            pos: self.pos + 1,
+            eof: self.eof.clone(),
+        };
+        probe.expect(Token::LParen, "").is_ok()
+            && probe.parse_expr().is_ok()
+            && probe.expect(Token::RParen, "").is_ok()
+            && matches!(probe.current().token, Token::Faire)
     }
 
     /// `jusqua (cond) faire ... ffaire` (teste avant d'exécuter).
@@ -854,9 +926,42 @@ impl<'a> Parser<'a> {
             }
             Token::TyTableau => {
                 self.advance(); // saute `tableau_de`
-                // Taille : entier littéral optionnel en signature
-                // (`tableau_de entier`), obligatoire en déclaration
-                // (`tableau_de 3 entier`).
+                // Taille entre crochets, forme du cours : `tableau_de [30] entier`
+                // (`tableau_de [] entier` en signature).
+                if matches!(self.current().token, Token::LBracket) {
+                    self.advance(); // saute `[`
+                    let size = match &self.current().token {
+                        Token::IntLit(n) => {
+                            let n = *n;
+                            self.advance();
+                            Some(n)
+                        }
+                        Token::RBracket if allow_unsized => None,
+                        _ => {
+                            let cur = self.current();
+                            let expected =
+                                "la taille du tableau entre crochets (`tableau_de [30] entier`)";
+                            return Err(if cur.token == Token::Eof {
+                                CompileError::unexpected_eof(expected, cur.span)
+                            } else {
+                                CompileError::unexpected_token(
+                                    cur.token.describe(),
+                                    expected,
+                                    cur.span,
+                                )
+                            });
+                        }
+                    };
+                    self.expect(Token::RBracket, "`]` après la taille du tableau")?;
+                    let element = self.parse_scalar_type()?;
+                    return Ok(Type::Tableau {
+                        size,
+                        element_type: Box::new(element),
+                    });
+                }
+                // Taille sans crochets (ancienne forme) : entier littéral
+                // optionnel en signature (`tableau_de entier`), obligatoire en
+                // déclaration (`tableau_de 3 entier`).
                 let size = match &self.current().token {
                     Token::IntLit(n) => {
                         let n = *n;
@@ -867,7 +972,7 @@ impl<'a> Parser<'a> {
                     Token::Eof => {
                         let span = self.current().span;
                         return Err(CompileError::unexpected_eof(
-                            "la taille du tableau (`tableau_de 3 entier`)",
+                            "la taille du tableau (`tableau_de [3] entier`)",
                             span,
                         ));
                     }
@@ -875,10 +980,10 @@ impl<'a> Parser<'a> {
                         let cur = self.current();
                         return Err(CompileError::unexpected_token(
                             cur.token.describe(),
-                            "la taille du tableau (`tableau_de 3 entier`)",
+                            "la taille du tableau (`tableau_de [3] entier`)",
                             cur.span,
                         )
-                        .with_hint("exemple : declarer t : tableau_de 3 entier ;"));
+                        .with_hint("exemple : declarer t : tableau_de [3] entier ;"));
                     }
                 };
                 let element = self.parse_scalar_type().map_err(|err| {
@@ -888,7 +993,7 @@ impl<'a> Parser<'a> {
                     if allow_unsized {
                         err.with_hint("exemple : `tab : in tableau_de entier`")
                     } else {
-                        err.with_hint("exemple : declarer t : tableau_de 3 entier ;")
+                        err.with_hint("exemple : declarer t : tableau_de [3] entier ;")
                     }
                 })?;
                 Ok(Type::Tableau {
@@ -1682,12 +1787,17 @@ mod tests {
         let program = parse_source("saisir (n);").unwrap();
         assert_eq!(
             program.statements,
-            vec![Statement::Saisir(vec!["n".to_string()])]
+            vec![Statement::Saisir(vec![SaisirCible::Variable(
+                "n".to_string()
+            )])]
         );
         let program = parse_source("saisir (a, b);").unwrap();
         assert_eq!(
             program.statements,
-            vec![Statement::Saisir(vec!["a".to_string(), "b".to_string()])]
+            vec![Statement::Saisir(vec![
+                SaisirCible::Variable("a".to_string()),
+                SaisirCible::Variable("b".to_string())
+            ])]
         );
     }
 
@@ -1773,7 +1883,7 @@ mod tests {
             err.kind.message()
         );
         let rendered = err.render(source, None);
-        assert!(rendered.contains("tableau_de 3 entier"), "{rendered}");
+        assert!(rendered.contains("tableau_de [3] entier"), "{rendered}");
     }
 
     #[test]
@@ -1781,5 +1891,90 @@ mod tests {
         let source = "declarer t : tableau_de 3 entier;\nt[0] <- 1;\nt[1] <- 5;\nt[2] <- 8;\nfonction estBienTrie(tab : in tableau_de entier) renvoie booleen\ndebut\npour (i variant_de 0 a taille(tab) - 2)\nfaire\nsi (tab[i] > tab[i + 1])\nrenvoie faux;\nfsi\nffaire\nrenvoie vrai;\nfin\nestBienTrie(t);\n";
         let program = parse_source(source).unwrap();
         assert!(program.statements.len() >= 5);
+    }
+
+    // --- Conformité au cours (Wiki-BetterAlgoPapier) ----------------------
+
+    #[test]
+    fn test_procedure_sans_parentheses() {
+        let program =
+            parse_source("procedure direBonjour\ndebut\nafficher (\"Bonjour\");\nfin").unwrap();
+        assert!(matches!(
+            &program.statements[0],
+            Statement::Procedure { name, params, .. } if name == "direBonjour" && params.is_empty()
+        ));
+    }
+
+    #[test]
+    fn test_choix_sur_sans_entre() {
+        let source = "choix_sur (jour)\ncas 1 :\nafficher (\"Lundi\");\nautre :\nafficher (\"Autre\");\nfchoix";
+        let program = parse_source(source).unwrap();
+        assert!(matches!(
+            &program.statements[0],
+            Statement::ChoixSur { cases, default: Some(_), .. } if cases.len() == 1
+        ));
+        // L'ancienne forme avec `entre` reste acceptée.
+        assert!(parse_source("choix_sur x entre cas 1 : afficher(1); fchoix").is_ok());
+    }
+
+    #[test]
+    fn test_tableau_taille_entre_crochets() {
+        let program = parse_source("declarer notes : tableau_de [30] entier;").unwrap();
+        assert!(matches!(
+            &program.statements[0],
+            Statement::Declarer {
+                ty: Type::Tableau { size: Some(30), .. },
+                ..
+            }
+        ));
+        // En signature, `[]` sans taille est accepté.
+        let source = "procedure p(t : in tableau_de [] entier)\ndebut\nfin";
+        assert!(matches!(
+            &parse_source(source).unwrap().statements[0],
+            Statement::Procedure { params, .. }
+                if matches!(params[0].ty, Type::Tableau { size: None, .. })
+        ));
+        // En déclaration, la taille reste obligatoire.
+        let err = parse_source("declarer t : tableau_de [] entier;").unwrap_err();
+        assert_eq!(err.code(), "E101");
+    }
+
+    #[test]
+    fn test_repeter_tant_que_et_point_virgule_facultatif() {
+        // `repeter … tant_que (c)` = `repeter … jusqua (non c)`.
+        let program =
+            parse_source("repeter\nsaisir (code);\ntant_que (code ne_vaut_pas 1234)").unwrap();
+        assert!(matches!(
+            &program.statements[0],
+            Statement::Repeter {
+                condition: Expr::UnOp { op: UnOp::Not, .. },
+                ..
+            }
+        ));
+        // `jusqua (c)` sans `;` (forme du cours) et avec `;` (ancienne forme).
+        assert!(parse_source("repeter\nsaisir (x);\njusqua (x vaut 1)").is_ok());
+        assert!(parse_source("repeter\nsaisir (x);\njusqua (x vaut 1);").is_ok());
+    }
+
+    #[test]
+    fn test_boucle_pre_testee_dans_un_repeter() {
+        // Le `tant_que (…) faire` du corps est une boucle imbriquée, pas la fin.
+        let source = "repeter\ntant_que (x < 3) faire\nx <- x + 1;\nffaire\njusqua (x vaut 3)";
+        let program = parse_source(source).unwrap();
+        assert!(matches!(
+            &program.statements[0],
+            Statement::Repeter { body, .. } if matches!(body[0], Statement::TantQue { .. })
+        ));
+    }
+
+    #[test]
+    fn test_saisir_case_de_tableau() {
+        let program = parse_source("saisir (noms[i], n);").unwrap();
+        assert!(matches!(
+            &program.statements[0],
+            Statement::Saisir(cibles)
+                if matches!(&cibles[0], SaisirCible::Element { base, .. } if base == "noms")
+                    && matches!(&cibles[1], SaisirCible::Variable(n) if n == "n")
+        ));
     }
 }

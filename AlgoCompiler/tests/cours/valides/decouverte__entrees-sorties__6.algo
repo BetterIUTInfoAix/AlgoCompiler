@@ -1,0 +1,12 @@
+algorithme fiche
+debut
+    declarer prenom : string;
+    declarer age : entier;
+    afficher ("Ton prénom ? ");
+    saisir (prenom);
+    afficher ("Ton âge ? ");
+    saisir (age);
+    ligne_suivante;
+    afficher (prenom);
+    afficher (age);
+fin

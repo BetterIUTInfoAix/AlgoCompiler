@@ -1,0 +1,7 @@
+declarer age : entier;
+afficher ("Ton âge ? ");
+saisir (age);
+tant_que (age <= 0) faire
+    afficher ("Un vrai âge, stp : ");
+    saisir (age);
+ffaire

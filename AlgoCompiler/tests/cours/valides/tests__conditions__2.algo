@@ -1,0 +1,7 @@
+si (note vaut 20)
+    afficher ("Parfait");
+sinon_si (note vaut 10)
+    afficher ("Passable");
+sinon
+    afficher ("Autre cas");
+fsi
