@@ -1262,6 +1262,7 @@ impl<'a> Parser<'a> {
             let op = match &self.current().token {
                 Token::Star => BinOp::Mul,
                 Token::Slash => BinOp::Div,
+                Token::Percent => BinOp::Mod,
                 _ => break,
             };
             self.advance();

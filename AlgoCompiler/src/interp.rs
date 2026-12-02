@@ -123,6 +123,8 @@ struct Routine {
     params: Vec<Param>,
     body: Vec<Statement>,
     is_func: bool,
+    /// Type rendu par une `fonction` (vérifié au `renvoie`).
+    ret: Option<Type>,
 }
 
 /// Déroulement d'un bloc : suite normale ou interruption à propager.
@@ -292,7 +294,7 @@ impl<'a> Interp<'a> {
             }
             Statement::Declarer { name, ty, init } => {
                 let value = match init {
-                    Some(expr) => self.eval_expr(expr)?,
+                    Some(expr) => conformer(self.eval_expr(expr)?, ty, name)?,
                     None => default_value(ty),
                 };
                 let key = Self::key(name);
@@ -313,7 +315,7 @@ impl<'a> Interp<'a> {
                 Ok(Flow::Next)
             }
             Statement::Constante { name, ty, value } => {
-                let value = self.eval_expr(value)?;
+                let value = conformer(self.eval_expr(value)?, ty, name)?;
                 let key = Self::key(name);
                 let scope = self.scopes.last_mut().expect("au moins un scope");
                 if scope.contains_key(&key) {
@@ -339,7 +341,7 @@ impl<'a> Interp<'a> {
                         "on ne modifie pas la constante «{name}»"
                     )));
                 }
-                slot.value = Some(val);
+                slot.value = Some(conformer(val, &slot.ty, name)?);
                 Ok(Flow::Next)
             }
             Statement::AffecterIndex { base, index, value } => {
@@ -351,6 +353,7 @@ impl<'a> Interp<'a> {
                         "on ne modifie pas la constante «{base}»"
                     )));
                 }
+                let element = type_element(&slot.ty).cloned();
                 let items = match slot.value.as_mut() {
                     Some(Value::Tableau(items)) => items,
                     Some(other) => {
@@ -366,7 +369,10 @@ impl<'a> Interp<'a> {
                     }
                 };
                 let i = Self::check_index(&idx, items.len())?;
-                items[i] = val;
+                items[i] = match &element {
+                    Some(ty) => conformer(val, ty, &format!("{base}[{i}]"))?,
+                    None => val,
+                };
                 Ok(Flow::Next)
             }
             Statement::Si {
@@ -497,13 +503,16 @@ impl<'a> Interp<'a> {
             Statement::Sortie => Ok(Flow::Break),
             Statement::Continue => Ok(Flow::Continue),
             Statement::Fonction {
-                name, params, body, ..
+                name,
+                params,
+                body,
+                ret,
             } => {
-                self.define_routine(name, params, body.clone(), true)?;
+                self.define_routine(name, params, body.clone(), Some(ret))?;
                 Ok(Flow::Next)
             }
             Statement::Procedure { name, params, body } => {
-                self.define_routine(name, params, body.clone(), false)?;
+                self.define_routine(name, params, body.clone(), None)?;
                 Ok(Flow::Next)
             }
             Statement::Renvoie(expr) => {
@@ -546,8 +555,9 @@ impl<'a> Interp<'a> {
         name: &str,
         params: &[Param],
         body: Vec<Statement>,
-        is_func: bool,
+        ret: Option<&Type>,
     ) -> RuntimeResult<()> {
+        let is_func = ret.is_some();
         let key = Self::key(name);
         if self.routines.contains_key(&key) {
             return Err(RuntimeError::new(format!("«{name}» est déjà définie")));
@@ -558,8 +568,60 @@ impl<'a> Interp<'a> {
                 params: params.to_vec(),
                 body,
                 is_func,
+                ret: ret.cloned(),
             },
         );
+        Ok(())
+    }
+
+    /// `redimensionner (t, n);` : le tableau fait exactement `n` cases (les
+    /// cases en trop sont perdues) ; `allonger (t, n);` : `n` cases de plus.
+    /// Les nouvelles cases reçoivent la valeur par défaut de leur type.
+    fn changer_taille(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        redimensionner: bool,
+    ) -> RuntimeResult<()> {
+        let [tableau, nombre] = args else {
+            return Err(RuntimeError::new(format!(
+                "`{name}` attend 2 arguments (un tableau et un nombre de cases)"
+            )));
+        };
+        let Expr::Ident(var) = tableau else {
+            return Err(RuntimeError::new(format!(
+                "`{name}` attend le nom d'un tableau en premier argument"
+            )));
+        };
+        let n = match self.eval_expr(nombre)? {
+            Value::Entier(n) if n >= 0 => n as usize,
+            Value::Entier(n) => {
+                return Err(RuntimeError::new(format!(
+                    "`{name}` : nombre de cases négatif ({n})"
+                )));
+            }
+            other => {
+                return Err(RuntimeError::new(format!(
+                    "`{name}` attend un nombre de cases entier, pas {}",
+                    other.type_name()
+                )));
+            }
+        };
+        let slot = self.lookup_mut(var)?;
+        if slot.constant {
+            return Err(RuntimeError::new(format!(
+                "on ne modifie pas la constante «{var}»"
+            )));
+        }
+        let defaut = match type_element(&slot.ty) {
+            Some(ty) => default_value(ty),
+            None => return Err(RuntimeError::new(format!("«{var}» n'est pas un tableau"))),
+        };
+        let Some(Value::Tableau(items)) = slot.value.as_mut() else {
+            return Err(RuntimeError::new(format!("«{var}» n'est pas un tableau")));
+        };
+        let nouvelle = if redimensionner { n } else { items.len() + n };
+        items.resize(nouvelle, defaut);
         Ok(())
     }
 
@@ -621,13 +683,17 @@ impl<'a> Interp<'a> {
             ty => ty.clone(),
         };
         let Some(indice) = indice else {
-            slot.value = Some(Self::convertir_saisie(raw, &ty)?);
+            slot.value = Some(conformer(Self::convertir_saisie(raw, &ty)?, &ty, nom)?);
             return Ok(());
         };
         let Type::Tableau { element_type, .. } = ty else {
             return Err(RuntimeError::new(format!("«{nom}» n'est pas un tableau")));
         };
-        let value = Self::convertir_saisie(raw, &element_type)?;
+        let value = conformer(
+            Self::convertir_saisie(raw, &element_type)?,
+            &element_type,
+            &affiche,
+        )?;
         let items = match slot.value.as_mut() {
             Some(Value::Tableau(items)) => items,
             _ => {
@@ -687,6 +753,11 @@ impl<'a> Interp<'a> {
 
     /// `nom(args);` en instruction : appel de procédure.
     fn call_statement(&mut self, name: &str, args: &[Expr]) -> RuntimeResult<()> {
+        // Procédures intégrées du cours (donnees/builtins) sur un tableau.
+        let redimensionner = name.eq_ignore_ascii_case("redimensionner");
+        if redimensionner || name.eq_ignore_ascii_case("allonger") {
+            return self.changer_taille(name, args, redimensionner);
+        }
         let is_func = self
             .routines
             .get(&Self::key(name))
@@ -710,8 +781,12 @@ impl<'a> Interp<'a> {
     fn call_routine(&mut self, name: &str, args: &[Expr]) -> RuntimeResult<Option<Value>> {
         // Clonée d'emblée : on ne peut pas garder d'emprunt sur `routines`
         // pendant l'évaluation des arguments et du corps.
-        let (params, body) = match self.routines.get(&Self::key(name)) {
-            Some(routine) => (routine.params.clone(), routine.body.clone()),
+        let (params, body, ret) = match self.routines.get(&Self::key(name)) {
+            Some(routine) => (
+                routine.params.clone(),
+                routine.body.clone(),
+                routine.ret.clone(),
+            ),
             None => return Err(RuntimeError::new(format!("routine inconnue «{name}»"))),
         };
         if args.len() != params.len() {
@@ -739,7 +814,7 @@ impl<'a> Interp<'a> {
                 Mode::In => bound.push((
                     param.name.clone(),
                     param.ty.clone(),
-                    Bound::Value(self.eval_expr(arg)?),
+                    Bound::Value(conformer(self.eval_expr(arg)?, &param.ty, &param.name)?),
                 )),
                 Mode::Out | Mode::InOut => {
                     let var = match arg {
@@ -813,14 +888,23 @@ impl<'a> Interp<'a> {
         self.depth -= 1;
         // Réécrit les `out` / `in_out` chez l'appelant.
         for (caller, value) in finals {
-            self.lookup_mut(&caller)?.value = Some(value);
+            let slot = self.lookup_mut(&caller)?;
+            let ty = slot.ty.clone();
+            slot.value = Some(conformer(value, &ty, &caller)?);
         }
         match flow {
             Flow::Next | Flow::Break | Flow::Continue => {
                 // `sortie` / `continue` traversent l'appel (remontent à la boucle).
                 Ok(None)
             }
-            Flow::Return(v) => Ok(Some(v)),
+            Flow::Return(v) => match &ret {
+                Some(ty) => Ok(Some(conformer(
+                    v,
+                    ty,
+                    &format!("la valeur renvoyée par {name}"),
+                )?)),
+                None => Ok(Some(v)),
+            },
         }
     }
 
@@ -901,6 +985,7 @@ impl<'a> Interp<'a> {
             BinOp::Sub => sub_values(&l, &r),
             BinOp::Mul => mul_values(&l, &r),
             BinOp::Div => div_values(&l, &r),
+            BinOp::Mod => mod_values(&l, &r, "`%`"),
             BinOp::Eq => Ok(Value::Booleen(values_equal(&l, &r))),
             BinOp::Ne => Ok(Value::Booleen(!values_equal(&l, &r))),
             BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => cmp_values(op, &l, &r),
@@ -930,21 +1015,7 @@ impl<'a> Interp<'a> {
             }
             let a = self.eval_expr(&args[0])?;
             let b = self.eval_expr(&args[1])?;
-            return match (a, b) {
-                (Value::Entier(x), Value::Entier(y)) => {
-                    if y == 0 {
-                        return Err(RuntimeError::new("`modulo` par zéro"));
-                    }
-                    x.checked_rem(y)
-                        .map(Value::Entier)
-                        .ok_or_else(|| RuntimeError::new("dépassement de capacité des entiers"))
-                }
-                (l, r) => Err(RuntimeError::new(format!(
-                    "`modulo` attend deux entiers, pas {} et {}",
-                    l.type_name(),
-                    r.type_name()
-                ))),
-            };
+            return mod_values(&a, &b, "`modulo`");
         }
         if name.eq_ignore_ascii_case("rand") {
             if args.len() != 2 {
@@ -1072,7 +1143,21 @@ fn mul_values(l: &Value, r: &Value) -> RuntimeResult<Value> {
 }
 
 /// `/` donne toujours un réel (comme le Python généré).
+/// `/` « comme en maths » : entre deux entiers, le résultat est un entier
+/// quand la division tombe juste (`4 / 2` vaut 2, utilisable comme indice) et
+/// un réel sinon (`7 / 2` vaut 3.5). Division réelle dès qu'un réel intervient.
 fn div_values(l: &Value, r: &Value) -> RuntimeResult<Value> {
+    if let (Value::Entier(x), Value::Entier(y)) = (l, r) {
+        if *y == 0 {
+            return Err(RuntimeError::new("division par zéro"));
+        }
+        if x.checked_rem(*y) == Some(0) {
+            return x
+                .checked_div(*y)
+                .map(Value::Entier)
+                .ok_or_else(|| RuntimeError::new("dépassement de capacité des entiers"));
+        }
+    }
     match (l.as_number(), r.as_number()) {
         (Some(_), Some(0.0)) => Err(RuntimeError::new("division par zéro")),
         (Some(num), Some(den)) => Ok(Value::Reel(num / den)),
@@ -1081,6 +1166,74 @@ fn div_values(l: &Value, r: &Value) -> RuntimeResult<Value> {
             l.type_name(),
             r.type_name()
         ))),
+    }
+}
+
+/// `%` et `modulo (a, b)` : reste « comme en maths », du signe du diviseur
+/// (`modulo (-7, 3)` vaut 2), identique au `%` de Python.
+fn mod_values(l: &Value, r: &Value, operateur: &str) -> RuntimeResult<Value> {
+    match (l, r) {
+        (Value::Entier(_), Value::Entier(0)) => {
+            Err(RuntimeError::new(format!("{operateur} par zéro")))
+        }
+        (Value::Entier(x), Value::Entier(y)) => {
+            // `i64::MIN % -1` déborde en Rust (le reste vaut 0 en maths).
+            let reste = x.checked_rem(*y).unwrap_or(0);
+            let reste = if reste != 0 && (reste < 0) != (*y < 0) {
+                reste + y
+            } else {
+                reste
+            };
+            Ok(Value::Entier(reste))
+        }
+        (l, r) => Err(RuntimeError::new(format!(
+            "{operateur} attend deux entiers, pas {} et {}",
+            l.type_name(),
+            r.type_name()
+        ))),
+    }
+}
+
+/// Vérifie qu'une valeur peut être rangée dans une variable de type `ty`
+/// (déclaration, affectation, case de tableau, paramètre, valeur renvoyée).
+///
+/// Conversions autorisées : entier → reel, caractere → string. Refusés :
+/// un reel dans un entier, un entier négatif dans un entier_naturel, et tout
+/// autre mélange de types. `nom` désigne la cible dans le message d'erreur.
+fn conformer(value: Value, ty: &Type, nom: &str) -> RuntimeResult<Value> {
+    let incompatible = |v: &Value| {
+        RuntimeError::new(format!(
+            "on ne peut pas ranger {} dans «{nom}», de type {ty}",
+            v.type_name()
+        ))
+    };
+    match (ty, value) {
+        (Type::Constante(inner), v) => conformer(v, inner, nom),
+        (Type::Entier, v @ Value::Entier(_)) => Ok(v),
+        (Type::EntierNaturel, Value::Entier(n)) if n < 0 => Err(RuntimeError::new(format!(
+            "«{nom}» est un entier_naturel : {n} est négatif"
+        ))),
+        (Type::EntierNaturel, v @ Value::Entier(_)) => Ok(v),
+        (Type::Entier | Type::EntierNaturel, Value::Reel(r)) => Err(RuntimeError::new(format!(
+            "on ne peut pas ranger le reel {r} dans «{nom}», de type {ty}"
+        ))),
+        (Type::Reel, Value::Entier(n)) => Ok(Value::Reel(n as f64)),
+        (Type::Reel, v @ Value::Reel(_)) => Ok(v),
+        (Type::Booleen, v @ Value::Booleen(_)) => Ok(v),
+        (Type::Caractere, v @ Value::Caractere(_)) => Ok(v),
+        (Type::Chaine, Value::Caractere(c)) => Ok(Value::Chaine(c.to_string())),
+        (Type::Chaine, v @ Value::Chaine(_)) => Ok(v),
+        (Type::Tableau { .. }, v @ Value::Tableau(_)) => Ok(v),
+        (_, v) => Err(incompatible(&v)),
+    }
+}
+
+/// Type des éléments d'un tableau (à travers `constante`), si `ty` en est un.
+fn type_element(ty: &Type) -> Option<&Type> {
+    match ty {
+        Type::Tableau { element_type, .. } => Some(element_type),
+        Type::Constante(inner) => type_element(inner),
+        _ => None,
     }
 }
 
@@ -1347,5 +1500,76 @@ mod tests {
         let source = "declarer notes : tableau_de [2] entier;\npour (i variant_de 0 a 1) faire\nsaisir (notes[i]);\nffaire\nafficher (notes[0] + notes[1]);";
         assert_eq!(run_ok(source, &["12", "15"]), "27\n");
         assert!(run_err(source, &["12", "abc"]).contains("n'est pas un entier"));
+    }
+
+    // --- Revue : sémantique « comme en maths » et types ----------------------
+
+    #[test]
+    fn division_comme_en_maths() {
+        assert_eq!(run_ok("afficher(4 / 2);", &[]), "2\n", "entier si exacte");
+        assert_eq!(run_ok("afficher(7 / 2);", &[]), "3.5\n", "réel sinon");
+        let milieu = "declarer t : tableau_de [4] entier;\nt[2] <- 7;\ndeclarer n : entier <- 4;\nafficher(t[n / 2]);";
+        assert_eq!(run_ok(milieu, &[]), "7\n");
+        assert!(run_err("afficher(1 / 0);", &[]).contains("division par zéro"));
+    }
+
+    #[test]
+    fn reste_comme_en_maths_et_operateur_pourcent() {
+        assert_eq!(run_ok("afficher(modulo(-7, 3));", &[]), "2\n");
+        assert_eq!(run_ok("afficher(modulo(7, -3));", &[]), "-2\n");
+        assert_eq!(run_ok("afficher(17 % 5);", &[]), "2\n");
+        assert_eq!(
+            run_ok("afficher(2 + 17 % 5 * 3);", &[]),
+            "8\n",
+            "% a la priorité de *"
+        );
+        assert!(run_err("afficher(5 % 0);", &[]).contains("par zéro"));
+        assert!(run_err("afficher(5.5 % 2);", &[]).contains("attend deux entiers"));
+    }
+
+    #[test]
+    fn types_verifies_au_rangement() {
+        let naturel = "declarer n : entier_naturel <- 0;\nn <- n - 1;";
+        assert!(run_err(naturel, &[]).contains("entier_naturel : -1 est négatif"));
+        let reel = "declarer x : entier <- 7 / 2;";
+        assert!(run_err(reel, &[]).contains("on ne peut pas ranger le reel 3.5 dans «x»"));
+        assert!(run_err("declarer b : booleen <- 1;", &[]).contains("on ne peut pas ranger"));
+        assert_eq!(
+            run_ok("declarer r : reel <- 2;\nafficher(r);", &[]),
+            "2.0\n",
+            "entier → reel"
+        );
+        assert_eq!(
+            run_ok("declarer s : string <- 'a';\nafficher(s + \"b\");", &[]),
+            "ab\n"
+        );
+        let case = "declarer t : tableau_de [2] entier_naturel;\nt[0] <- -3;";
+        assert!(run_err(case, &[]).contains("«t[0]» est un entier_naturel"));
+        assert!(run_err("declarer n : entier_naturel;\nsaisir(n);", &["-2"]).contains("négatif"));
+    }
+
+    #[test]
+    fn types_verifies_aux_appels() {
+        let param = "procedure p(x : in entier)\ndebut\nfin\np(2.5);";
+        assert!(run_err(param, &[]).contains("«x»"));
+        let retour = "fonction f() renvoie entier\ndebut\nrenvoie 1.5;\nfin\nafficher(f());";
+        assert!(run_err(retour, &[]).contains("la valeur renvoyée par f"));
+        let sortie =
+            "procedure p(x : out reel)\ndebut\nx <- 1.5;\nfin\ndeclarer n : entier;\np(n);";
+        assert!(
+            run_err(sortie, &[]).contains("«n»"),
+            "out réécrit chez l'appelant"
+        );
+    }
+
+    #[test]
+    fn redimensionner_et_allonger() {
+        let source = "declarer t : tableau_de [2] entier;\nt[1] <- 5;\nallonger(t, 2);\nafficher(taille(t));\nafficher(t[1] + t[3]);\nredimensionner(t, 1);\nafficher(taille(t));";
+        assert_eq!(run_ok(source, &[]), "4\n5\n1\n");
+        assert!(
+            run_err("declarer x : entier;\nallonger(x, 2);", &[]).contains("n'est pas un tableau")
+        );
+        let negatif = "declarer t : tableau_de [2] entier;\nredimensionner(t, -1);";
+        assert!(run_err(negatif, &[]).contains("négatif"));
     }
 }
