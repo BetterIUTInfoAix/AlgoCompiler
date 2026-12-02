@@ -49,6 +49,17 @@ jobs:
           (cd AlgoCompiler && cargo test)
           (cd playground && cargo test)
 
+      - name: Aligner la version du paquet sur le tag
+        run: |
+          VERSION="${TAG#v}"
+          case "$VERSION" in
+            "" | *[!0-9.]*) echo "Version invalide pour le tag : $TAG" >&2; exit 1 ;;
+          esac
+          # wasm-pack recopie `version` de Cargo.toml dans package.json :
+          # le module publié porte ainsi la version de la Release (v0.2.0 → 0.2.0).
+          sed -i "0,/^version = .*/s//version = \"$VERSION\"/" playground/Cargo.toml
+          grep -m1 '^version' playground/Cargo.toml
+
       - name: Construire le module WASM pour Node
         working-directory: playground
         run: |
@@ -58,7 +69,9 @@ jobs:
       - name: Empaqueter avec son empreinte
         run: |
           ARCHIVE="algocompiler-wasm-node-${TAG}.tgz"
-          tar -czf "$ARCHIVE" -C playground/pkg-node \
+          # Préfixe `package/` : l'archive est un tarball npm installable
+          # (`npm install ./algocompiler-wasm-node-v0.2.0.tgz`).
+          tar -czf "$ARCHIVE" --transform 's,^,package/,' -C playground/pkg-node \
             algo_playground.js algo_playground_bg.wasm algo_playground.d.ts package.json
           sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"
           cat "$ARCHIVE.sha256"

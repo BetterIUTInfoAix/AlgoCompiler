@@ -59,7 +59,7 @@ Cours du langage (pédagogie L1) : [Wiki-BetterAlgoPapier](https://betteriutinfo
 
 ```bash
 cd AlgoCompiler
-cargo test                          # 122 tests
+cargo test                          # tests unitaires et de conformité au cours
 cargo fmt && cargo clippy --all-targets --all-features -- -D warnings
 cd ../playground && ./build.sh      # module WASM (pkg/)
 python3 -m http.server 8000        # depuis playground/
