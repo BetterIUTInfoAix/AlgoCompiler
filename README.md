@@ -46,8 +46,9 @@ cargo run -- exemples/hello.algo   # affiche le Python généré
   stables `E001`–`E401`, **toutes signalées d'un coup** : erreurs lexicales,
   une erreur de syntaxe par routine, appels au mauvais nombre d'arguments
   (`E401`) ;
-- module WASM pour Node.js (`check_algo`), publié à chaque Release, utilisé
-  par l'extension VS Code pour afficher les erreurs dans l'éditeur ;
+- module WASM publié à chaque Release, pour Node.js (utilisé par l'extension
+  VS Code pour afficher les erreurs dans l'éditeur) et pour le navigateur
+  (utilisé par le wiki BetterAlgoPapier pour exécuter les blocs `algo`) ;
 - zéro dépendance externe (Rust édition 2024).
 
 ## Documentation
