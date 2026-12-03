@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
+use crate::interp::FONCTIONS_CARACTERES;
 use crate::parser::{BinOp, Expr, Mode, Param, Program, SaisirCible, Statement, Type, UnOp};
 
 /// Niveau d'indentation Python (4 espaces par niveau).
@@ -79,6 +80,32 @@ const AIDES: &[(&str, &str)] = &[
     (
         "_saisir_booleen",
         "def _saisir_booleen():\n    texte = input().strip().lower()\n    if texte not in (\"vrai\", \"faux\"):\n        raise ValueError(f\"«{texte}» n'est ni `vrai` ni `faux`\")\n    return texte == \"vrai\"\n",
+    ),
+    // Fonctions sur les caractères dont la méthode Python diffère de
+    // l'interpréteur (ASCII comme en C, casse sur un seul caractère).
+    (
+        "_toupper",
+        "def _toupper(c):\n    # majuscule seulement si elle tient en un caractère\n    m = c.upper()\n    return m if len(m) == 1 else c\n",
+    ),
+    (
+        "_tolower",
+        "def _tolower(c):\n    # minuscule seulement si elle tient en un caractère\n    m = c.lower()\n    return m if len(m) == 1 else c\n",
+    ),
+    (
+        "_isdigit",
+        "def _isdigit(c):\n    # chiffre de 0 à 9, comme `isdigit` en C\n    return \"0\" <= c <= \"9\"\n",
+    ),
+    (
+        "_isalnum",
+        "def _isalnum(c):\n    return c.isalpha() or \"0\" <= c <= \"9\"\n",
+    ),
+    (
+        "_isspace",
+        "def _isspace(c):\n    # espace, tabulation ou fin de ligne, comme `isspace` en C\n    return c in \" \\t\\n\\r\\x0b\\x0c\"\n",
+    ),
+    (
+        "_ispunct",
+        "def _ispunct(c):\n    # ponctuation ASCII, comme `ispunct` en C\n    return c in \"!\\\"#$%&'()*+,-./:;<=>?@[\\\\]^_`{|}~\"\n",
     ),
     (
         "_saisir_caractere",
@@ -649,6 +676,9 @@ fn est_booleen(expr: &Expr, ctx: &Ctx) -> bool {
             },
             _ => false,
         },
+        Expr::Appel { name, args } if fonction_caractere_python(name, args).is_some() => {
+            Ctx::key(name).starts_with("is")
+        }
         Expr::Appel { name, .. } => ctx
             .fonctions
             .get(&Ctx::key(name))
@@ -952,6 +982,8 @@ fn python_expr_min(expr: &Expr, min_prec: u8) -> String {
             } else if name.eq_ignore_ascii_case("rand") {
                 let args = args.iter().map(python_expr).collect::<Vec<_>>().join(", ");
                 format!("random.randint({args})")
+            } else if let Some(code) = fonction_caractere_python(name, args) {
+                code
             } else {
                 let args = args.iter().map(python_expr).collect::<Vec<_>>().join(", ");
                 format!("{name}({args})")
@@ -993,6 +1025,25 @@ fn python_prec(op: &BinOp) -> u8 {
 }
 
 /// Parenthèse un atome si nécessaire pour les opérateurs unaires.
+/// Traduction d'une fonction intégrée sur un caractère (`rang(c)` →
+/// `ord(c)`…), ou `None` si `name` n'en est pas une (ou mauvais nombre
+/// d'arguments : l'appel est alors laissé tel quel).
+fn fonction_caractere_python(name: &str, args: &[Expr]) -> Option<String> {
+    let nom = name.to_lowercase();
+    if args.len() != 1 || !FONCTIONS_CARACTERES.contains(&nom.as_str()) {
+        return None;
+    }
+    let c = python_expr(&args[0]);
+    Some(match nom.as_str() {
+        "rang" => format!("ord({c})"),
+        "succ" => format!("chr(ord({c}) + 1)"),
+        "pred" => format!("chr(ord({c}) - 1)"),
+        "isalpha" | "isupper" | "islower" => format!("{}.{nom}()", python_atom(&args[0])),
+        // toupper, tolower, isdigit, isalnum, isspace, ispunct : aide `_nom`.
+        _ => format!("_{nom}({c})"),
+    })
+}
+
 fn python_atom(expr: &Expr) -> String {
     match expr {
         Expr::BinOp { .. } | Expr::UnOp { .. } => format!("({})", python_expr(expr)),
@@ -1456,5 +1507,29 @@ mod tests {
             python("declarer t : tableau_de [2] entier;\nredimensionner(t, 4);\nallonger(t, 1);");
         assert!(code.contains("t[:] = (t + [0] * 4)[:4]"), "{code}");
         assert!(code.contains("t.extend([0] * 1)"), "{code}");
+    }
+
+    #[test]
+    fn fonctions_caracteres_en_python() {
+        let code = python(
+            "declarer c : caractere <- 'a';\nafficher(rang(c));\nafficher(succ(c));\nafficher(pred(c));\nafficher(toupper(c));\nafficher(isalpha(c));\nafficher(isdigit(c));",
+        );
+        assert!(code.contains("print(ord(c))"), "{code}");
+        assert!(code.contains("print(chr(ord(c) + 1))"), "{code}");
+        assert!(code.contains("print(chr(ord(c) - 1))"), "{code}");
+        assert!(code.contains("print(_toupper(c))"), "{code}");
+        assert!(code.contains("def _toupper(c):"), "{code}");
+        // Questions : affichées vrai / faux comme l'interpréteur.
+        assert!(
+            code.contains("print(\"vrai\" if c.isalpha() else \"faux\")"),
+            "{code}"
+        );
+        assert!(
+            code.contains("print(\"vrai\" if _isdigit(c) else \"faux\")"),
+            "{code}"
+        );
+        assert!(code.contains("def _isdigit(c):"), "{code}");
+        // Aides absentes si inutilisées.
+        assert!(!code.contains("def _ispunct"), "{code}");
     }
 }

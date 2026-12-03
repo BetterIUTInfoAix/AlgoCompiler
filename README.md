@@ -36,7 +36,9 @@ cargo run -- exemples/hello.algo   # affiche le Python généré
   (`pour`, `tant_que`, `jusqua`, `repeter`, `boucle` + `sortie`/`continue`) ;
 - sous-programmes (`fonction`/`procedure` avec `in`/`out`/`in_out`,
   `renvoie`, `algorithme debut fin`), `saisir`, intégrées
-  (`taille`, `modulo`, `rand`, `redimensionner`, `allonger`) ;
+  (`taille`, `modulo`, `rand`, `redimensionner`, `allonger`) et fonctions sur
+  les caractères (`rang`, `succ`, `pred`, `toupper`, `tolower`, `isdigit`,
+  `isalpha`, `isalnum`, `isspace`, `ispunct`, `isupper`, `islower`) ;
 - arithmétique « comme en maths » : `4 / 2` vaut l'entier 2, `7 / 2` le réel
   3.5 ; `%` et `modulo` donnent le reste mathématique ; types vérifiés à chaque
   rangement (un réel ne va pas dans un `entier`, un `entier_naturel` reste ≥ 0) ;
