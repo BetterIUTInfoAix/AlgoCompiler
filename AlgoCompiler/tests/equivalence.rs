@@ -147,6 +147,19 @@ const CAS: &[(&str, &str, &[&str])] = &[
         "declarer j : entier <- 2;\nchoix_sur (j)\ncas 1 : afficher(\"un\");\ncas 2 : afficher(\"deux\");\nautre : afficher(\"x\");\nfchoix\ndeclarer i : entier <- 0;\nboucle\ni <- i + 1;\nsi (i vaut 3) sortie;\nfboucle\nafficher(i);",
         &[],
     ),
+    (
+        // Toutes les fonctions caractères, sur des cas limites : accent,
+        // `ß` (majuscule sur deux caractères), exposant `²`, ponctuation,
+        // espace, `\` et `"` (échappements des aides Python).
+        "fonctions caracteres",
+        "declarer s : string <- \"aZ9é²ß! _\\\\\\\"\";\ndeclarer i : entier;\ndeclarer c : caractere;\npour (i variant_de 0 a taille(s) - 1) faire\nc <- s[i];\nafficher(rang(c));\nafficher(succ(c));\nafficher(pred(c));\nafficher(toupper(c));\nafficher(tolower(c));\nafficher(isdigit(c));\nafficher(isalpha(c));\nafficher(isalnum(c));\nafficher(isspace(c));\nafficher(ispunct(c));\nafficher(isupper(c));\nafficher(islower(c));\nffaire",
+        &[],
+    ),
+    (
+        "fonction caractere saisie",
+        "declarer c : caractere;\nsaisir(c);\nsi (isdigit(c)) afficher(\"chiffre\"); sinon afficher(toupper(c)); fsi",
+        &["q"],
+    ),
 ];
 
 #[test]

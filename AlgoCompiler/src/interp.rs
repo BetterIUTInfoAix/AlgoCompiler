@@ -22,6 +22,60 @@ const MAX_DEPTH: usize = 1_000;
 /// Taille maximale d'une chaîne construite par répétition (`"ab" * n`).
 const MAX_REPEAT_CHARS: usize = 1_000_000;
 
+/// Fonctions intégrées qui prennent un `caractere` (issue #35) : celles de la
+/// référence du cours (`tolower`, `toupper`, `succ`, `pred`) et celles du
+/// wiki et de l'extension VS Code (`rang`, `is…`). Partagées avec l'analyse
+/// (nombre d'arguments) et le générateur Python.
+pub const FONCTIONS_CARACTERES: &[&str] = &[
+    "rang", "succ", "pred", "toupper", "tolower", "isdigit", "isalpha", "isalnum", "isspace",
+    "ispunct", "isupper", "islower",
+];
+
+/// Applique la fonction caractère `nom` (en minuscules) à `c`.
+///
+/// Sémantique alignée sur le Python généré : `rang` est le code Unicode ;
+/// `succ` / `pred` suivent l'ordre Unicode (chiffres < majuscules <
+/// minuscules < accentués, comme la référence) ; `toupper` / `tolower` ne
+/// changent le caractère que si le résultat tient en un caractère ;
+/// `isdigit`, `isspace`, `ispunct` ont le sens ASCII du C ; `isalpha`,
+/// `isupper`, `islower` acceptent les lettres accentuées.
+fn appliquer_fonction_caractere(nom: &str, c: char) -> RuntimeResult<Value> {
+    let booleen = |b: bool| Ok(Value::Booleen(b));
+    match nom {
+        "rang" => Ok(Value::Entier(i64::from(u32::from(c)))),
+        "succ" => voisin(nom, c, 1),
+        "pred" => voisin(nom, c, -1),
+        "toupper" => Ok(Value::Caractere(un_seul(c, c.to_uppercase()))),
+        "tolower" => Ok(Value::Caractere(un_seul(c, c.to_lowercase()))),
+        "isdigit" => booleen(c.is_ascii_digit()),
+        "isalpha" => booleen(c.is_alphabetic()),
+        "isalnum" => booleen(c.is_alphabetic() || c.is_ascii_digit()),
+        "isspace" => booleen(matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0B' | '\x0C')),
+        "ispunct" => booleen(c.is_ascii_punctuation()),
+        "isupper" => booleen(c.is_uppercase()),
+        "islower" => booleen(c.is_lowercase()),
+        _ => unreachable!("fonction caractère inconnue : {nom}"),
+    }
+}
+
+/// Caractère voisin de `c` dans l'ordre Unicode (`succ` : +1, `pred` : -1).
+fn voisin(nom: &str, c: char, pas: i64) -> RuntimeResult<Value> {
+    u32::try_from(i64::from(u32::from(c)) + pas)
+        .ok()
+        .and_then(char::from_u32)
+        .map(Value::Caractere)
+        .ok_or_else(|| RuntimeError::new(format!("`{nom}` : aucun caractère voisin de «{c}»")))
+}
+
+/// Changement de casse gardé seulement s'il donne un seul caractère
+/// (`toupper('ß')` donnerait « SS » : `ß` est rendu tel quel).
+fn un_seul(c: char, mut resultat: impl Iterator<Item = char>) -> char {
+    match (resultat.next(), resultat.next()) {
+        (Some(unique), None) => unique,
+        _ => c,
+    }
+}
+
 /// Valeur manipulée à l'exécution.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -1045,9 +1099,22 @@ impl<'a> Interp<'a> {
                 ))),
             };
         }
+        let cle = Self::key(name);
+        if let Some(nom) = FONCTIONS_CARACTERES.iter().find(|nom| **nom == cle) {
+            if args.len() != 1 {
+                return Err(RuntimeError::new(format!("`{nom}` attend 1 argument")));
+            }
+            return match self.eval_expr(&args[0])? {
+                Value::Caractere(c) => appliquer_fonction_caractere(nom, c),
+                other => Err(RuntimeError::new(format!(
+                    "`{nom}` attend un caractère, pas {}",
+                    other.type_name()
+                ))),
+            };
+        }
         let is_func = self
             .routines
-            .get(&Self::key(name))
+            .get(&cle)
             .ok_or_else(|| RuntimeError::new(format!("fonction inconnue «{name}»")))?
             .is_func;
         if !is_func {
@@ -1397,6 +1464,77 @@ mod tests {
     fn boucle_infinie_detectee() {
         let err = run_err("boucle afficher(1); fboucle", &[]);
         assert!(err.contains("boucle infinie"), "{err}");
+    }
+
+    /// Fonctions intégrées sur les caractères (issue #35).
+    #[test]
+    fn fonctions_caracteres_rang_succ_pred() {
+        assert_eq!(run_ok("afficher(rang('A'));", &[]), "65\n");
+        assert_eq!(run_ok("afficher(rang('é'));", &[]), "233\n");
+        assert_eq!(run_ok("afficher(succ('a'));", &[]), "b\n");
+        assert_eq!(run_ok("afficher(succ('9'));", &[]), ":\n");
+        assert_eq!(run_ok("afficher(pred('b'));", &[]), "a\n");
+        // Le résultat est un caractère : rangé dans un `caractere`.
+        assert_eq!(
+            run_ok("declarer c : caractere <- succ('x'); afficher(c);", &[]),
+            "y\n"
+        );
+    }
+
+    #[test]
+    fn fonctions_caracteres_casse() {
+        assert_eq!(run_ok("afficher(toupper('é'));", &[]), "É\n");
+        assert_eq!(run_ok("afficher(tolower('Q'));", &[]), "q\n");
+        assert_eq!(run_ok("afficher(toupper('1'));", &[]), "1\n");
+        // Majuscule sur deux caractères (« SS ») : le caractère est inchangé.
+        assert_eq!(run_ok("afficher(toupper('ß'));", &[]), "ß\n");
+    }
+
+    #[test]
+    fn fonctions_caracteres_questions() {
+        let cas = [
+            ("isdigit('7')", "vrai"),
+            ("isdigit('a')", "faux"),
+            ("isdigit('²')", "faux"),
+            ("isalpha('é')", "vrai"),
+            ("isalpha('1')", "faux"),
+            ("isalnum('z')", "vrai"),
+            ("isalnum('4')", "vrai"),
+            ("isalnum('_')", "faux"),
+            ("isspace(' ')", "vrai"),
+            ("isspace('a')", "faux"),
+            ("ispunct('!')", "vrai"),
+            ("ispunct('a')", "faux"),
+            ("isupper('A')", "vrai"),
+            ("isupper('a')", "faux"),
+            ("islower('é')", "vrai"),
+            ("islower('E')", "faux"),
+            ("ISDIGIT('3')", "vrai"),
+        ];
+        for (appel, attendu) in cas {
+            assert_eq!(
+                run_ok(&format!("afficher({appel});"), &[]),
+                format!("{attendu}\n"),
+                "{appel}"
+            );
+        }
+        assert_eq!(
+            run_ok(
+                "declarer c : caractere <- '5'; si (isdigit(c)) afficher(\"chiffre\"); fsi",
+                &[]
+            ),
+            "chiffre\n"
+        );
+    }
+
+    #[test]
+    fn fonctions_caracteres_erreurs() {
+        let err = run_err("afficher(isdigit(\"ab\"));", &[]);
+        assert!(err.contains("`isdigit` attend un caractère"), "{err}");
+        let err = run_err("afficher(rang(1));", &[]);
+        assert!(err.contains("`rang` attend un caractère"), "{err}");
+        let err = run_err("afficher(succ('a', 'b'));", &[]);
+        assert!(err.contains("`succ` attend 1 argument"), "{err}");
     }
 
     #[test]

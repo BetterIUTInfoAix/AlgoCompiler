@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 
 use crate::errors::{CompileError, ErrorKind, NombreArguments};
+use crate::interp::FONCTIONS_CARACTERES;
 use crate::lexer::tokenize_all;
 use crate::parser::{Signature, SiteAppel, parse_all};
 
@@ -62,6 +63,8 @@ pub fn verifier_nombre_arguments(
             let (genre, attendus, parametres) =
                 if let Some((_, n)) = INTEGREES.iter().find(|(nom, _)| *nom == cle) {
                     ("la fonction intégrée", *n, String::new())
+                } else if FONCTIONS_CARACTERES.contains(&cle.as_str()) {
+                    ("la fonction intégrée", 1, String::new())
                 } else {
                     let routine = routines.get(&cle)?;
                     let genre = if routine.fonction {
@@ -195,6 +198,22 @@ mod tests {
         assert_eq!(
             erreurs[0].kind.message(),
             "la fonction intégrée `allonger` attend 2 arguments (1 fourni)"
+        );
+    }
+
+    #[test]
+    fn fonctions_caracteres_un_argument() {
+        assert!(analyser("afficher(isdigit('a'));\nafficher(toupper('b'));").is_empty());
+        let erreurs = analyser("afficher(isdigit('a', 'b'));");
+        assert_eq!(erreurs.len(), 1, "{erreurs:?}");
+        assert_eq!(erreurs[0].code(), "E401");
+        assert!(
+            erreurs[0]
+                .kind
+                .message()
+                .contains("la fonction intégrée `isdigit`"),
+            "{}",
+            erreurs[0].kind.message()
         );
     }
 }
