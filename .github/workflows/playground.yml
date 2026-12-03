@@ -57,6 +57,10 @@ jobs:
           npm ci
           npx wasm-pack build --target web --out-dir pkg
 
+      - name: Garde-fous du module WASM (pile du moteur JS)
+        working-directory: playground
+        run: ALGO_PKG=pkg node --test tests/limites.test.mjs
+
       - name: Préparer le site (sans node_modules ni target)
         run: |
           mkdir -p playground/site
