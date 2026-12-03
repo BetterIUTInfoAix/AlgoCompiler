@@ -55,3 +55,7 @@ Pensez à commiter `playground/package-lock.json` (`npm ci` en a besoin).
 - `pkg/` : module généré (`--target web`).
 - `pkg-node/` : module généré (`--target nodejs`), utile pour tester le WASM
   sans navigateur : `node -e "import('./pkg-node/algo_playground.js').then(…)"`.
+- `pkg-web/` : module généré (`--target web`) par la Release, comme
+  `pkg-node/` : chaque Release attache `algocompiler-wasm-node-vX.Y.Z.tgz` et
+  `algocompiler-wasm-web-vX.Y.Z.tgz` (tarballs npm, avec leur `.sha256`).
+  Le module web s'initialise avec `await init({ module_or_path: urlDuWasm })`.

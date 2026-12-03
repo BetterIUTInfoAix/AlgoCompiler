@@ -1,9 +1,12 @@
-name: Release du module WASM (Node)
+name: Release du module WASM (Node et web)
 
-# Construit le module WASM pour Node.js (`check_algo`, `compile_algo`,
-# `run_algo`) et l'attache à la Release GitHub du tag, avec son empreinte
-# SHA-256. Utilisé par l'extension VS Code BetterAlgoPapier pour afficher
-# les erreurs dans l'éditeur.
+# Construit le module WASM (`check_algo`, `compile_algo`, `run_algo`) pour
+# deux cibles et attache chacune à la Release GitHub du tag, avec son
+# empreinte SHA-256 :
+# - Node.js (`--target nodejs`) : utilisé par l'extension VS Code
+#   BetterAlgoPapier pour afficher les erreurs dans l'éditeur ;
+# - navigateur (`--target web`, module ES à initialiser avec `init`) :
+#   utilisé par le wiki BetterAlgoPapier pour exécuter les blocs `algo`.
 
 on:
   push:
@@ -60,29 +63,36 @@ jobs:
           sed -i "0,/^version = .*/s//version = \"$VERSION\"/" playground/Cargo.toml
           grep -m1 '^version' playground/Cargo.toml
 
-      - name: Construire le module WASM pour Node
+      - name: Construire le module WASM (Node et web)
         working-directory: playground
         run: |
           npm ci
           npx wasm-pack build --target nodejs --out-dir pkg-node --release
+          npx wasm-pack build --target web --out-dir pkg-web --release
 
-      - name: Empaqueter avec son empreinte
+      - name: Empaqueter avec leur empreinte
         run: |
-          ARCHIVE="algocompiler-wasm-node-${TAG}.tgz"
-          # Préfixe `package/` : l'archive est un tarball npm installable
-          # (`npm install ./algocompiler-wasm-node-v0.2.0.tgz`).
-          tar -czf "$ARCHIVE" --transform 's,^,package/,' -C playground/pkg-node \
-            algo_playground.js algo_playground_bg.wasm algo_playground.d.ts package.json
-          sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"
-          cat "$ARCHIVE.sha256"
-          echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+          ARCHIVES=""
+          for CIBLE in node web; do
+            ARCHIVE="algocompiler-wasm-${CIBLE}-${TAG}.tgz"
+            # Préfixe `package/` : l'archive est un tarball npm installable
+            # (`npm install ./algocompiler-wasm-web-v0.2.0.tgz`).
+            tar -czf "$ARCHIVE" --transform 's,^,package/,' -C "playground/pkg-${CIBLE}" \
+              algo_playground.js algo_playground_bg.wasm algo_playground.d.ts package.json
+            sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"
+            cat "$ARCHIVE.sha256"
+            ARCHIVES="$ARCHIVES $ARCHIVE $ARCHIVE.sha256"
+          done
+          echo "ARCHIVES=${ARCHIVES# }" >> "$GITHUB_ENV"
 
       - name: Attacher à la Release du tag
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Découpage volontaire : les noms d'archives ne contiennent pas d'espace.
+          # shellcheck disable=SC2086
           if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" "$ARCHIVE" "$ARCHIVE.sha256" --clobber
+            gh release upload "$TAG" $ARCHIVES --clobber
           else
-            gh release create "$TAG" "$ARCHIVE" "$ARCHIVE.sha256" --verify-tag --generate-notes
+            gh release create "$TAG" $ARCHIVES --verify-tag --generate-notes
           fi
