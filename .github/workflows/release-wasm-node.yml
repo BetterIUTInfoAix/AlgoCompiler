@@ -70,6 +70,12 @@ jobs:
           npx wasm-pack build --target nodejs --out-dir pkg-node --release
           npx wasm-pack build --target web --out-dir pkg-web --release
 
+      - name: Garde-fous des modules WASM (pile du moteur JS)
+        working-directory: playground
+        run: |
+          ALGO_PKG=pkg-node node --test tests/limites.test.mjs
+          ALGO_PKG=pkg-web node --test tests/limites.test.mjs
+
       - name: Empaqueter avec leur empreinte
         run: |
           ARCHIVES=""

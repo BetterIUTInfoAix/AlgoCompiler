@@ -7,6 +7,8 @@
 //! Limites volontaires (garde-fous, surtout dans le navigateur) :
 //! - 5 000 000 d'instructions max (suspicion de boucle infinie) ;
 //! - profondeur d'appels max 1 000 (récursion) ;
+//! - imbrication max 1 000 instructions / expressions en cours (pile du
+//!   moteur JavaScript en WASM : une récursion sans fin y plantait le module) ;
 //! - pas de vérification de types (comme le générateur).
 
 use std::collections::HashMap;
@@ -19,6 +21,16 @@ use crate::parser::{BinOp, Expr, Mode, Param, Program, SaisirCible, Statement, T
 const DEFAULT_MAX_STEPS: u64 = 5_000_000;
 /// Profondeur d'appels maximale (récursion).
 const MAX_DEPTH: usize = 1_000;
+/// Instructions et expressions imbriquées en cours d'exécution, appels de
+/// routine compris. Chacune occupe des frames natives : en WASM, la pile du
+/// moteur JavaScript (~1 Mo dans V8) déborde vers 2 300 niveaux, quelle que
+/// soit la forme du programme (mesuré, issue #36). 1 000 laisse une marge
+/// de ~2,3 et permet une récursion simple d'environ 330 niveaux.
+const MAX_NESTING: usize = 1_000;
+/// Pile du thread d'exécution natif : assez pour [`MAX_DEPTH`] appels avec
+/// une bonne marge, même en debug (mémoire réservée, engagée à l'usage).
+#[cfg(not(target_arch = "wasm32"))]
+const INTERP_STACK_BYTES: usize = 256 * 1024 * 1024;
 /// Taille maximale d'une chaîne construite par répétition (`"ab" * n`).
 const MAX_REPEAT_CHARS: usize = 1_000_000;
 
@@ -174,7 +186,42 @@ pub fn run_with_seed(program: &Program, inputs: &[String], seed: u64) -> Runtime
 }
 
 /// Comme [`run`], avec graine et limite paramétrables (tests, déterminisme).
+///
+/// L'interpréteur est récursif : chaque appel de routine du programme
+/// consomme plusieurs Ko de pile native. Pour que [`MAX_DEPTH`] soit atteint
+/// avant un débordement de pile, quelle que soit la pile de l'appelant
+/// (2 Mo pour un thread de test), l'exécution native se fait sur un thread
+/// dédié de [`INTERP_STACK_BYTES`]. En WASM (sans threads), la taille de pile
+/// est fixée à l'édition de liens (`playground/.cargo/config.toml`).
 pub fn run_with_limits(
+    program: &Program,
+    inputs: &[String],
+    seed: u64,
+    max_steps: u64,
+) -> RuntimeResult<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::thread::scope(|scope| {
+            let spawned = std::thread::Builder::new()
+                .name("algo-interp".into())
+                .stack_size(INTERP_STACK_BYTES)
+                .spawn_scoped(scope, || execute(program, inputs, seed, max_steps));
+            match spawned {
+                Ok(handle) => handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                // Thread refusé par le système : on tente sur la pile courante.
+                Err(_) => execute(program, inputs, seed, max_steps),
+            }
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        execute(program, inputs, seed, max_steps)
+    }
+}
+
+fn execute(
     program: &Program,
     inputs: &[String],
     seed: u64,
@@ -189,6 +236,7 @@ pub fn run_with_limits(
         steps: 0,
         max_steps,
         depth: 0,
+        nesting: 0,
         rng_state: seed | 1,
     };
     match interp.exec_block(&program.statements)? {
@@ -208,6 +256,8 @@ struct Interp<'a> {
     steps: u64,
     max_steps: u64,
     depth: usize,
+    /// Instructions / expressions imbriquées en cours (voir [`MAX_NESTING`]).
+    nesting: usize,
     rng_state: u64,
 }
 
@@ -272,6 +322,20 @@ impl<'a> Interp<'a> {
             .ok_or_else(|| RuntimeError::new(format!("«{name}» n'a pas encore reçu de valeur")))
     }
 
+    /// Entre dans un niveau d'imbrication ; au-delà de [`MAX_NESTING`], erreur
+    /// propre plutôt qu'un débordement de pile (fatal en WASM).
+    fn nest<T>(&mut self, inner: impl FnOnce(&mut Self) -> RuntimeResult<T>) -> RuntimeResult<T> {
+        if self.nesting >= MAX_NESTING {
+            return Err(RuntimeError::new(format!(
+                "récursion trop profonde ou instructions trop imbriquées (limite {MAX_NESTING} niveaux) — il manque un cas d'arrêt ?"
+            )));
+        }
+        self.nesting += 1;
+        let result = inner(self);
+        self.nesting -= 1;
+        result
+    }
+
     fn exec_block(&mut self, statements: &[Statement]) -> RuntimeResult<Flow> {
         for stmt in statements {
             self.step()?;
@@ -283,8 +347,12 @@ impl<'a> Interp<'a> {
         Ok(Flow::Next)
     }
 
-    #[allow(clippy::too_many_lines)]
     fn exec_stmt(&mut self, stmt: &Statement) -> RuntimeResult<Flow> {
+        self.nest(|interp| interp.exec_stmt_inner(stmt))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn exec_stmt_inner(&mut self, stmt: &Statement) -> RuntimeResult<Flow> {
         match stmt {
             Statement::Afficher(expr) => {
                 let value = self.eval_expr(expr)?;
@@ -909,6 +977,10 @@ impl<'a> Interp<'a> {
     }
 
     fn eval_expr(&mut self, expr: &Expr) -> RuntimeResult<Value> {
+        self.nest(|interp| interp.eval_expr_inner(expr))
+    }
+
+    fn eval_expr_inner(&mut self, expr: &Expr) -> RuntimeResult<Value> {
         match expr {
             Expr::Entier(n) => Ok(Value::Entier(*n)),
             Expr::Reel(f) => Ok(Value::Reel(*f)),
@@ -1397,6 +1469,43 @@ mod tests {
     fn boucle_infinie_detectee() {
         let err = run_err("boucle afficher(1); fboucle", &[]);
         assert!(err.contains("boucle infinie"), "{err}");
+    }
+
+    /// Récursion sans cas d'arrêt : erreur propre à `MAX_DEPTH`, pas un
+    /// débordement de la pile native (issue #36).
+    #[test]
+    fn recursion_sans_fin_detectee() {
+        let err = run_err(
+            "fonction f(n : in entier) renvoie entier\ndebut\n    renvoie f (n + 1);\nfin\nafficher (f (1));",
+            &[],
+        );
+        assert!(err.contains("récursion trop profonde"), "{err}");
+    }
+
+    /// Une récursion légitime de 300 niveaux (bien au-delà des exercices du
+    /// cours) aboutit.
+    #[test]
+    fn recursion_legitime_de_300_niveaux() {
+        let source = "fonction f(n : in entier) renvoie entier\ndebut\n    si (n vaut 0)\n        renvoie 0;\n    fsi\n    renvoie 1 + f (n - 1);\nfin\nafficher (f (300));";
+        assert_eq!(run_ok(source, &[]), "300\n");
+    }
+
+    /// Le budget d'imbrication protège aussi une récursion dont chaque
+    /// niveau imbrique beaucoup d'expressions et d'instructions.
+    #[test]
+    fn recursion_sans_fin_tres_imbriquee_detectee() {
+        let err = run_err(
+            "fonction f(n : in entier) renvoie entier\ndebut\n    declarer i : entier;\n    declarer s : entier;\n    s <- 0;\n    pour (i variant_de 1 a 2) faire\n        si (i vaut 2)\n            s <- ((((f (n + 1) + 1) - 1) * 1) + 0) + s;\n        fsi\n    ffaire\n    renvoie s;\nfin\nafficher (f (1));",
+            &[],
+        );
+        assert!(err.contains("récursion trop profonde"), "{err}");
+    }
+
+    /// Récursion par procédure (un seul niveau d'imbrication par appel).
+    #[test]
+    fn recursion_sans_fin_de_procedure_detectee() {
+        let err = run_err("procedure p()\ndebut\n    p ();\nfin\np ();", &[]);
+        assert!(err.contains("récursion trop profonde"), "{err}");
     }
 
     #[test]
